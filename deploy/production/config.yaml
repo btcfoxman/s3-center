@@ -80,6 +80,11 @@ direct_upload:
   max_object_size: 268435456
   max_multipart_object_size: 5497558138880
   tokens:
+    - name: lib2api
+      token: "${S3_CENTER_TOKEN_LIB2API}"
+      scopes: ["uploads:write", "uploads:read", "objects:read", "objects:list"]
+      buckets: ["assets"]
+      prefixes: ["lib2api/results/"]
     - name: production
       token: "${DIRECT_UPLOAD_TOKEN}"
       scopes: ["uploads:write", "uploads:read", "objects:read", "objects:list", "objects:delete"]

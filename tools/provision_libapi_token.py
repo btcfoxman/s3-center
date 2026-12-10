@@ -30,12 +30,23 @@ def main():
         existing=next((x for x in tokens if x.get('name')=='lib2api'),None)
         if existing is not None:assert existing==entry
         else:tokens.append(entry)
+        config_text=state['config']
+        if existing is None:
+            marker='  tokens:\n'
+            start=config_text.index('direct_upload:')
+            at=config_text.index(marker,start)+len(marker)
+            addition='    - name: lib2api\n      token: "${S3_CENTER_TOKEN_LIB2API}"\n      scopes: ["uploads:write", "uploads:read", "objects:read", "objects:list"]\n      buckets: ["assets"]\n      prefixes: ["lib2api/results/"]\n'
+            config_text=config_text[:at]+addition+config_text[at:]
+            verified=yaml.safe_load(config_text)
+            assert sorted(verified['direct_upload']['tokens'],key=lambda x:x['name'])==sorted(tokens,key=lambda x:x['name'])
+            verified['direct_upload']['tokens']=original['direct_upload']['tokens']
+            assert verified==original
         env=state['env'];lines=env.splitlines();matches=[x for x in lines if x.startswith('S3_CENTER_TOKEN_LIB2API=')]
         if matches:assert matches==['S3_CENTER_TOKEN_LIB2API='+token]
         else:env=env.rstrip()+'\nS3_CENTER_TOKEN_LIB2API='+token+'\n'
         payload={'root':root,'old_config_sha':hashlib.sha256(state['config'].encode()).hexdigest(),
                  'old_env_sha':hashlib.sha256(state['env'].encode()).hexdigest(),'image':state['image'],
-                 'config':yaml.safe_dump(config,allow_unicode=True,sort_keys=False),'env':env}
+                 'config':config_text,'env':env}
         data=base64.b64encode(json.dumps(payload).encode()).decode()
         script=r'''import base64,hashlib,json,pathlib,subprocess,time,urllib.request
 v=json.loads(base64.b64decode('PAYLOAD'));root=pathlib.Path(v['root']).resolve()
