@@ -29,16 +29,26 @@ def main():
         tokens=config['direct_upload'].setdefault('tokens',[])
         entry={'name':'lib2api','token':'${S3_CENTER_TOKEN_LIB2API}',
                'scopes':['uploads:write','uploads:read','objects:read','objects:list'],
-               'buckets':['assets'],'prefixes':['lib2api/results/']}
+               'buckets':['assets'],'prefixes':['lib2api/results/','aicontent/ai-lib/']}
         existing=next((x for x in tokens if x.get('name')=='lib2api'),None)
-        if existing is not None:assert existing==entry
+        previous_entry={**entry,'prefixes':['lib2api/results/']}
+        if existing is not None:assert existing in (entry,previous_entry)
         else:tokens.append(entry)
         config_text=state['config']
+        if existing==previous_entry:
+            old='      prefixes: ["lib2api/results/"]'
+            assert config_text.count(old)==1
+            config_text=config_text.replace(old,'      prefixes: ["lib2api/results/", "aicontent/ai-lib/"]')
+            verified=yaml.safe_load(config_text)
+            actual=next(x for x in verified['direct_upload']['tokens'] if x.get('name')=='lib2api')
+            assert actual==entry
+            actual['prefixes']=['lib2api/results/']
+            assert verified==original
         if existing is None:
             marker='  tokens:\n'
             start=config_text.index('direct_upload:')
             at=config_text.index(marker,start)+len(marker)
-            addition='    - name: lib2api\n      token: "${S3_CENTER_TOKEN_LIB2API}"\n      scopes: ["uploads:write", "uploads:read", "objects:read", "objects:list"]\n      buckets: ["assets"]\n      prefixes: ["lib2api/results/"]\n'
+            addition='    - name: lib2api\n      token: "${S3_CENTER_TOKEN_LIB2API}"\n      scopes: ["uploads:write", "uploads:read", "objects:read", "objects:list"]\n      buckets: ["assets"]\n      prefixes: ["lib2api/results/", "aicontent/ai-lib/"]\n'
             config_text=config_text[:at]+addition+config_text[at:]
             verified=yaml.safe_load(config_text)
             assert sorted(verified['direct_upload']['tokens'],key=lambda x:x['name'])==sorted(tokens,key=lambda x:x['name'])
@@ -76,7 +86,7 @@ try:
  else:raise RuntimeError('health check failed')
  cid=cmd([*compose,'ps','-q','app']).strip();info=json.loads(cmd(['docker','inspect',cid]))[0]
  assert info['Image']==v['image'],'deployed image changed'
- print(json.dumps({'configured':True,'client':'lib2api','prefix':'lib2api/results/','image_preserved':True,'healthy':True}))
+ print(json.dumps({'configured':True,'client':'lib2api','prefixes':['lib2api/results/','aicontent/ai-lib/'],'image_preserved':True,'healthy':True}))
 except BaseException:
  for name in ('config.yaml','.env'):
   p=root/name;p.write_bytes((backup/name).read_bytes());p.chmod(0o644 if name=='config.yaml' else 0o600)

@@ -84,7 +84,7 @@ direct_upload:
       token: "${S3_CENTER_TOKEN_LIB2API}"
       scopes: ["uploads:write", "uploads:read", "objects:read", "objects:list"]
       buckets: ["assets"]
-      prefixes: ["lib2api/results/"]
+      prefixes: ["lib2api/results/", "aicontent/ai-lib/"]
     - name: production
       token: "${DIRECT_UPLOAD_TOKEN}"
       scopes: ["uploads:write", "uploads:read", "objects:read", "objects:list", "objects:delete"]
