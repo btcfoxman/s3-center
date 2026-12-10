@@ -24,8 +24,7 @@ def main():
             raise RuntimeError('remote configuration operation failed: '+detail)
         return json.loads(proc.stdout)
     try:
-        state=remote("import base64,json,pathlib,subprocess\nr=pathlib.Path(base64.b64decode('"+encoded+"').decode()).resolve()\nassert r.is_absolute() and str(r)!='/'\ncid=subprocess.check_output(['docker','compose','--env-file','.env','--env-file','.image.env','ps','-q','app'],cwd=r,text=True).strip()\ni=json.loads(subprocess.check_output(['docker','inspect',cid]))[0]\nprint(json.dumps({'config':(r/'config.yaml').read_text(),'env':(r/'.env').read_text(),'image':i['Image'],'running':i['State']['Running']}))")
-        assert state['running']
+        state=remote("import base64,json,pathlib,subprocess\nr=pathlib.Path(base64.b64decode('"+encoded+"').decode()).resolve()\nassert r.is_absolute() and str(r)!='/'\ncid=subprocess.check_output(['docker','compose','--env-file','.env','--env-file','.image.env','ps','-q','-a','app'],cwd=r,text=True).strip()\ni=json.loads(subprocess.check_output(['docker','inspect',cid]))[0]\nprint(json.dumps({'config':(r/'config.yaml').read_text(),'env':(r/'.env').read_text(),'image':i['Image'],'running':i['State']['Running']}))")
         config=yaml.safe_load(state['config']);original=copy.deepcopy(config)
         tokens=config['direct_upload'].setdefault('tokens',[])
         entry={'name':'lib2api','token':'${S3_CENTER_TOKEN_LIB2API}',
