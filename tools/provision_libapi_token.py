@@ -17,7 +17,11 @@ def main():
     root=os.environ['DEPLOY_PATH'];encoded=base64.b64encode(root.encode()).decode()
     def remote(source,timeout=45):
         proc=subprocess.run(ssh,input=source.encode(),capture_output=True,timeout=timeout)
-        if proc.returncode:raise RuntimeError('remote configuration operation failed; credentials and server output withheld')
+        if proc.returncode:
+            detail=proc.stderr.decode(errors='replace')[-1500:]
+            for value in [token,*os.environ.values()]:
+                if len(value)>6:detail=detail.replace(value,'[REDACTED]')
+            raise RuntimeError('remote configuration operation failed: '+detail)
         return json.loads(proc.stdout)
     try:
         state=remote("import base64,json,pathlib,subprocess\nr=pathlib.Path(base64.b64decode('"+encoded+"').decode()).resolve()\nassert r.is_absolute() and str(r)!='/'\ncid=subprocess.check_output(['docker','compose','--env-file','.env','--env-file','.image.env','ps','-q','app'],cwd=r,text=True).strip()\ni=json.loads(subprocess.check_output(['docker','inspect',cid]))[0]\nprint(json.dumps({'config':(r/'config.yaml').read_text(),'env':(r/'.env').read_text(),'image':i['Image'],'running':i['State']['Running']}))")
@@ -62,7 +66,7 @@ def apply():cmd([*compose,'up','-d','--no-build','--pull','never','--force-recre
 opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
 try:
  for name,value in [('config.yaml',v['config']),('.env',v['env'])]:
-  p=root/name;p.write_text(value);p.chmod(0o600)
+  p=root/name;p.write_text(value);p.chmod(0o644 if name=='config.yaml' else 0o600)
  apply()
  for attempt in range(45):
   try:
@@ -75,7 +79,8 @@ try:
  assert info['Image']==v['image'],'deployed image changed'
  print(json.dumps({'configured':True,'client':'lib2api','prefix':'lib2api/results/','image_preserved':True,'healthy':True}))
 except BaseException:
- for name in ('config.yaml','.env'):(root/name).write_bytes((backup/name).read_bytes())
+ for name in ('config.yaml','.env'):
+  p=root/name;p.write_bytes((backup/name).read_bytes());p.chmod(0o644 if name=='config.yaml' else 0o600)
  apply()
  raise
 '''.replace('PAYLOAD',data)
