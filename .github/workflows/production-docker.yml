@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      provision_libapi_token:
+        description: Add the LIBAPI prefix-scoped token without changing the deployed image
+        type: boolean
+        default: false
 
 concurrency:
   group: production-s3-center
@@ -21,7 +26,7 @@ env:
 
 jobs:
   test-build-deploy:
-    if: ${{ (vars.REGISTRY_TARGET || 'ghcr') == 'ghcr' }}
+    if: ${{ !inputs.provision_libapi_token && (vars.REGISTRY_TARGET || 'ghcr') == 'ghcr' }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -243,3 +248,24 @@ jobs:
             sleep 2
           done
           exit 1
+
+  provision-libapi-client:
+    if: ${{ inputs.provision_libapi_token }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install configuration validation dependency on hosted runner
+        run: pip install PyYAML==6.0.3
+      - name: Provision prefix-scoped client and retain current image
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          S3_CENTER_TOKEN_LIB2API: ${{ secrets.S3_CENTER_TOKEN_LIB2API }}
+        run: python tools/provision_libapi_token.py
