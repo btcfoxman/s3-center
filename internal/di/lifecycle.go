@@ -14,6 +14,7 @@ package di
 import (
 	"github.com/samber/do/v2"
 
+	"github.com/afreidah/s3-orchestrator/internal/backendmanage"
 	"github.com/afreidah/s3-orchestrator/internal/breaker"
 	"github.com/afreidah/s3-orchestrator/internal/config"
 	"github.com/afreidah/s3-orchestrator/internal/debug"
@@ -117,6 +118,13 @@ func ProvideLifecycleManager(i do.Injector) (*lifecycle.Manager, error) {
 
 	if !mode.IsWorker() {
 		return sm, nil
+	}
+	management, err := do.Invoke[*backendmanage.Manager](i)
+	if err != nil {
+		return nil, err
+	}
+	if management.SharedCORS != nil {
+		sm.Register("shared-bucket-cors", management.SharedCORS)
 	}
 
 	ws, err := resolveLifecycleWorkers(i)

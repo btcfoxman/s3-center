@@ -560,6 +560,7 @@
       <label>R2 Bucket<input name="bucket" type="text" maxlength="63" placeholder="media-assets" required></label>
       <label class="span-2">R2 Access Key ID<input name="access_key_id" type="password" spellcheck="false" required></label>
       <label class="span-2">R2 Secret Access Key<input name="secret_access_key" type="password" spellcheck="false" required></label>
+      <label class="span-2">CORS 管理 Token（可选）<input name="cors_token" type="password" autocomplete="off"><small>启用共享规则后，对象凭据缺少桶配置权限时填写。仅用于本次接入。</small></label>
       <label class="span-2">出口代理（可选）<input name="proxy_url" type="text" spellcheck="false" placeholder="http://user:pass@203.0.113.10:8080 或 socks5://..."><small>未写协议时按 HTTP；代理只作用于该账号的服务端 R2 请求。</small></label>
       <label class="span-2 range-label">免费额度预警线 <output id="warning-output">80%</output><input name="warning_percent" id="warning-percent" type="range" min="50" max="95" value="80"></label>
       </div>

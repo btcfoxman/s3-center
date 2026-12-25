@@ -16,6 +16,7 @@ import (
 
 	"github.com/afreidah/s3-orchestrator/internal/backend"
 	"github.com/afreidah/s3-orchestrator/internal/breaker"
+	"github.com/afreidah/s3-orchestrator/internal/bucketcors"
 	"github.com/afreidah/s3-orchestrator/internal/config"
 	"github.com/afreidah/s3-orchestrator/internal/proxy/infra"
 	"github.com/afreidah/s3-orchestrator/internal/store/core"
@@ -63,6 +64,7 @@ type AccountConnection struct {
 
 // CreateRequest is accepted from the authenticated admin UI.
 type CreateRequest struct {
+	CORSToken       string `json:"cors_token,omitempty"` // Transient R2 management authorization for onboarding.
 	Name            string `json:"name"`
 	AccountLabel    string `json:"account_label"`
 	AccountID       string `json:"account_id"`
@@ -128,6 +130,7 @@ type BucketBackend interface {
 type BackendFactory func(ctx context.Context, cfg *config.BackendConfig) (BucketBackend, error)
 
 type Manager struct {
+	SharedCORS            *bucketcors.Service
 	enabled               bool
 	cipher                *definitionCipher
 	store                 Store
@@ -155,6 +158,7 @@ type proxyReplacement struct {
 }
 
 type ManagerDeps struct {
+	SharedCORS      *bucketcors.Service
 	Config          *config.Config
 	Store           Store
 	Runtime         *infra.BackendRuntime
@@ -171,6 +175,7 @@ func New(deps ManagerDeps) (*Manager, error) {
 		}
 	}
 	m := &Manager{
+		SharedCORS:            deps.SharedCORS,
 		enabled:               deps.Config.ManagedBackends.Enabled,
 		store:                 deps.Store,
 		runtime:               deps.Runtime,
@@ -242,6 +247,43 @@ func (m *Manager) Create(ctx context.Context, request *CreateRequest) (View, err
 	return m.create(ctx, request, nil)
 }
 
+// SyncAuthorizedAccount uses the bootstrap permission while it is still valid.
+// Returning the existing selection prevents enrolling the same physical bucket twice.
+func (m *Manager) SyncAuthorizedAccount(ctx context.Context, account, bucket, jurisdiction, token string) (*View, error) {
+	var selected *View
+	if jurisdiction == "default" {
+		jurisdiction = ""
+	}
+	if jurisdiction != "" {
+		jurisdiction = "." + jurisdiction
+	}
+	identity := "https://" + account + jurisdiction + ".r2.cloudflarestorage.com/" + bucket
+	var failures []error
+	for _, v := range m.List() {
+		if v.AccountID != account {
+			continue
+		}
+		be, err := m.runtime.GetBackend(v.Name)
+		if err != nil {
+			return nil, err
+		}
+		t, ok := bucketcors.TargetOf(be)
+		if !ok {
+			continue
+		}
+		if t.CORSIdentity() == identity {
+			copy := v
+			selected = &copy
+		}
+		if m.SharedCORS != nil {
+			if err := m.SharedCORS.Sync(ctx, t, token, true); err != nil {
+				failures = append(failures, fmt.Errorf("%s: %w", v.Bucket, err))
+			}
+		}
+	}
+	return selected, errors.Join(failures...)
+}
+
 // CreateProvisioned registers a backend whose bucket-scoped credentials were
 // created during a browser-assisted Cloudflare onboarding session.
 func (m *Manager) CreateProvisioned(ctx context.Context, request *CreateRequest, connection Connection) (View, error) {
@@ -275,6 +317,15 @@ func (m *Manager) create(ctx context.Context, request *CreateRequest, connection
 	live, cbBackend, err := m.probeBackend(ctx, definition)
 	if err != nil {
 		return View{}, err
+	}
+	if m.SharedCORS != nil {
+		target, ok := bucketcors.TargetOf(live)
+		if !ok {
+			return View{}, errors.New("存储后端无法验证共享 CORS 规则")
+		}
+		if err := m.SharedCORS.Sync(ctx, target, request.CORSToken, true); err != nil {
+			return View{}, fmt.Errorf("接入前同步共享 CORS：%w", err)
+		}
 	}
 
 	encrypted, err := m.cipher.seal(name, definition)

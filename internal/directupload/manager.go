@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/afreidah/s3-orchestrator/internal/backend"
+	"github.com/afreidah/s3-orchestrator/internal/bucketcors"
 	"github.com/afreidah/s3-orchestrator/internal/config"
 	"github.com/afreidah/s3-orchestrator/internal/store/core"
 )
@@ -27,14 +28,15 @@ type CreateResult struct {
 }
 
 type Manager struct {
-	Tokens   *TokenRegistry
-	cfg      config.DirectUploadConfig
-	store    core.DirectUploadStore
-	metadata core.MetadataStore
-	settings core.RuntimeSettingsStore
-	fleet    Fleet
-	buckets  map[string]struct{}
-	log      *slog.Logger
+	sharedCORS *bucketcors.Service
+	Tokens     *TokenRegistry
+	cfg        config.DirectUploadConfig
+	store      core.DirectUploadStore
+	metadata   core.MetadataStore
+	settings   core.RuntimeSettingsStore
+	fleet      Fleet
+	buckets    map[string]struct{}
+	log        *slog.Logger
 }
 
 // Fleet is the live backend registry surface direct uploads need.
@@ -79,7 +81,11 @@ func NewWithFleet(cfg *config.DirectUploadConfig, store core.MetadataStore, flee
 		allowed[b.Name] = struct{}{}
 	}
 	settings, _ := store.(core.RuntimeSettingsStore)
-	return &Manager{Tokens: NewTokenRegistry(cfg.Tokens, settings), cfg: *cfg, store: direct, metadata: store, settings: settings, fleet: fleet, buckets: allowed, log: slog.Default().With("component", "direct_upload")}, nil
+	manager := &Manager{Tokens: NewTokenRegistry(cfg.Tokens, settings), cfg: *cfg, store: direct, metadata: store, settings: settings, fleet: fleet, buckets: allowed, log: slog.Default().With("component", "direct_upload")}
+	if s, ok := store.(bucketcors.Store); ok {
+		manager.sharedCORS = &bucketcors.Service{Store: s, Fleet: fleet}
+	}
+	return manager, nil
 }
 
 func newID() (string, error) {
@@ -162,8 +168,17 @@ func (m *Manager) reserve(ctx context.Context, r *CreateRequest, maxSize int64) 
 	if len(candidates) == 0 {
 		return nil, false, core.ErrNoSpaceAvailable
 	}
+	if m.sharedCORS != nil {
+		candidates, err = m.sharedCORS.Eligible(ctx, candidates)
+		if err != nil {
+			return nil, false, err
+		}
+	}
 	session, err := m.store.ReserveUpload(ctx, &core.ReserveUploadParams{ID: id, IdempotencyKey: r.IdempotencyKey, LogicalKey: logical, PhysicalKey: physical, DeclaredBytes: r.Size, ContentType: r.ContentType, ExpiresAt: time.Now().UTC().Add(m.cfg.SessionTTL), Candidates: candidates})
 	if err != nil {
+		if len(candidates) == 0 && errors.Is(err, core.ErrNoSpaceAvailable) {
+			return nil, false, bucketcors.ErrNotReady
+		}
 		return nil, false, err
 	}
 	created := session.ID == id

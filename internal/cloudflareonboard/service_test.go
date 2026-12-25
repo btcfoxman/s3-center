@@ -28,13 +28,14 @@ const (
 )
 
 type fakeBackends struct {
-	mu          sync.Mutex
-	request     *backendmanage.CreateRequest
-	connection  backendmanage.Connection
-	createErr   error
-	createErrs  []error
-	createCalls int
-	existing    backendmanage.AccountConnection
+	alreadyConnected *backendmanage.View
+	mu               sync.Mutex
+	request          *backendmanage.CreateRequest
+	connection       backendmanage.Connection
+	createErr        error
+	createErrs       []error
+	createCalls      int
+	existing         backendmanage.AccountConnection
 }
 
 func (f *fakeBackends) CreateProvisioned(_ context.Context, request *backendmanage.CreateRequest, connection backendmanage.Connection) (backendmanage.View, error) {
@@ -64,6 +65,25 @@ func (f *fakeBackends) ConnectionForAccount(accountID string) (backendmanage.Acc
 }
 
 func (f *fakeBackends) HasBackend(string) bool { return false }
+func (f *fakeBackends) SyncAuthorizedAccount(context.Context, string, string, string, string) (*backendmanage.View, error) {
+	return f.alreadyConnected, nil
+}
+
+func TestReauthorizeExistingBucketDoesNotMintAnotherCredential(t *testing.T) {
+	fixture := newCloudflareFixture(t)
+	backends := &fakeBackends{alreadyConnected: &backendmanage.View{Name: "original", Bucket: "media-assets"}}
+	svc := newTestService(t, fixture, backends, func(string) *http.Client { return fixture.server.Client() })
+	started, _ := startAndAuthorizeConnector(t, svc)
+	view, err := svc.Complete(t.Context(), CompleteRequest{SessionID: started.Session.ID, AccountID: testAccountID, Bucket: "media-assets"})
+	if err != nil || view.Name != "original" || backends.createCalls != 0 {
+		t.Fatal("existing bucket reauthorization failed", err)
+	}
+	fixture.mu.Lock()
+	defer fixture.mu.Unlock()
+	if fixture.createBody != nil || !fixture.deletedIDs[testBootstrapID] {
+		t.Fatal("unexpected token provisioning or missing bootstrap revocation")
+	}
+}
 
 type fakeHTTPStatusError struct{ status int }
 

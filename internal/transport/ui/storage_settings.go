@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/afreidah/s3-orchestrator/internal/backend"
+	"github.com/afreidah/s3-orchestrator/internal/bucketcors"
 	"github.com/afreidah/s3-orchestrator/internal/directupload"
 	"github.com/afreidah/s3-orchestrator/internal/observe/audit"
 	"github.com/afreidah/s3-orchestrator/internal/store/core"
@@ -202,11 +203,15 @@ func (h *Handler) handleBucketCORS(w http.ResponseWriter, r *http.Request) {
 				targets = append(targets, map[string]string{"name": name, "bucket": t.CORSBucket()})
 			}
 		}
-		httputil.WriteJSON(w, 200, map[string]any{"backends": targets})
+		httputil.WriteJSON(w, 200, map[string]any{"backends": targets, "shared": h.backendManagement != nil && h.backendManagement.SharedCORS != nil})
 		return
 	}
 	var change corsChange
 	if !settingsPost(w, r, &change) {
+		return
+	}
+	if change.Backend == "@all" {
+		h.sharedCORSSettings(w, r, &change)
 		return
 	}
 	target, ok := h.corsBackend(change.Backend)
@@ -215,6 +220,30 @@ func (h *Handler) handleBucketCORS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	change.CloudflareToken = strings.TrimSpace(change.CloudflareToken)
+	if change.Action == "check_browser_read" {
+		if err := validateCORSRule(&change.Rule); err != nil {
+			httputil.WriteJSONError(w, 400, err.Error())
+			return
+		}
+		probe, ok := target.(interface {
+			CheckBrowserReads(context.Context, []types.CORSRule) bool
+		})
+		verified := ok && probe.CheckBrowserReads(r.Context(), []types.CORSRule{change.Rule})
+		httputil.WriteJSON(w, 200, map[string]bool{"verified": verified})
+		return
+	}
+	if change.Action == "sync_shared" {
+		if h.backendManagement == nil || h.backendManagement.SharedCORS == nil {
+			httputil.WriteJSONError(w, 503, "共享 CORS 存储不可用")
+			return
+		}
+		if err := h.backendManagement.SharedCORS.Sync(r.Context(), target, change.CloudflareToken, true); err != nil {
+			writeCORSError(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	if change.Action == "read" {
 		snapshot, err := readCORS(r.Context(), target, change.CloudflareToken)
 		if errors.Is(err, backend.ErrCORSAccess) && change.CloudflareToken == "" {
@@ -257,6 +286,14 @@ func (h *Handler) handleBucketCORS(w http.ResponseWriter, r *http.Request) {
 	}
 	var written corsSnapshot
 	locked, err := h.corsLock.WithAdvisoryLock(r.Context(), core.LockBucketCORS, func(ctx context.Context) error {
+		var shared bucketcors.Policy
+		if h.backendManagement != nil && h.backendManagement.SharedCORS != nil {
+			var err error
+			shared, err = h.backendManagement.SharedCORS.Policy(ctx)
+			if err != nil {
+				return err
+			}
+		}
 		snapshot, err := readCORS(ctx, target, change.CloudflareToken)
 		if err != nil {
 			return err
@@ -272,12 +309,16 @@ func (h *Handler) handleBucketCORS(w http.ResponseWriter, r *http.Request) {
 				return errCORSConflict
 			}
 			i := *change.Index
+			if slices.ContainsFunc(shared.Rules, func(r types.CORSRule) bool { return r.ID != nil && rules[i].ID != nil && *r.ID == *rules[i].ID }) {
+				return errors.New("请在「所有桶」中编辑共享规则")
+			}
 			if change.Action == "delete" {
 				rules = slices.Delete(rules, i, i+1)
 			} else {
 				rules[i] = change.Rule
 			}
 		}
+		rules = bucketcors.Merge(rules, shared)
 		if err := target.WriteCORS(ctx, change.CloudflareToken, rules); err != nil {
 			return err
 		}
@@ -297,9 +338,45 @@ func (h *Handler) handleBucketCORS(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (h *Handler) sharedCORSSettings(w http.ResponseWriter, r *http.Request, c *corsChange) {
+	if h.backendManagement == nil || h.backendManagement.SharedCORS == nil {
+		httputil.WriteJSONError(w, 503, "共享 CORS 存储不可用")
+		return
+	}
+	svc := h.backendManagement.SharedCORS
+	ctx := r.Context()
+	switch c.Action {
+	case "read":
+	case "sync":
+		svc.SyncFleet(ctx, true)
+	case "create", "update", "delete":
+		if c.Action != "delete" {
+			if err := validateCORSRule(&c.Rule); err != nil {
+				httputil.WriteJSONError(w, 400, err.Error())
+				return
+			}
+		}
+		if err := svc.Change(ctx, c.Action, c.Index, c.Rule, c.Revision); err != nil {
+			writeCORSError(w, err)
+			return
+		}
+		audit.Log(ctx, "bucket.cors.shared.changed", slog.String("action", c.Action))
+		svc.SyncFleet(ctx, false)
+	default:
+		httputil.WriteJSONError(w, 400, "未知共享规则操作")
+		return
+	}
+	p, err := svc.Policy(ctx)
+	if err != nil {
+		writeCORSError(w, err)
+		return
+	}
+	httputil.WriteJSON(w, 200, map[string]any{"source": "shared", "rules": p.Rules, "revision": p.Revision, "targets": svc.Targets(ctx, p)})
+}
+
 func writeCORSError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, errCORSConflict):
+	case errors.Is(err, errCORSConflict), errors.Is(err, bucketcors.ErrConflict):
 		httputil.WriteJSONError(w, 409, err.Error())
 	case errors.Is(err, backend.ErrCORSAccess):
 		httputil.WriteJSONError(w, 403, err.Error())

@@ -12,14 +12,15 @@
       <button type="button" id="ss-general-tab" aria-pressed="false">账号与配置</button>
     </div>
     <section id="ss-cors" aria-label="桶 CORS 规则">
-      <label>实际存储桶<select id="ss-backend"></select></label>
+      <label>规则范围<select id="ss-backend"></select></label>
       <p id="ss-cors-source" class="ss-note" aria-live="polite"></p>
       <details id="ss-cf-auth"><summary>连接 Cloudflare 管理凭据</summary>
         <label>当前桶的 Cloudflare API Token<input id="ss-cf-token" type="password" autocomplete="off"></label>
         <p>凭据仅用于本次连接。读取成功后可新增、修改或删除当前桶的规则。</p>
         <button type="button" id="ss-cf-connect">连接并读取规则</button>
       </details>
-      <div class="ss-toolbar"><h3>跨域规则</h3><button type="button" id="ss-cors-read">重新读取</button><button type="button" id="ss-cors-new" disabled>新增规则</button></div>
+      <div id="ss-cors-targets" class="ss-cors-targets" hidden></div>
+      <div class="ss-toolbar"><h3>跨域规则</h3><button type="button" id="ss-cors-read">重新读取</button><button type="button" id="ss-cors-sync" hidden>同步共享规则</button><button type="button" id="ss-cors-new" disabled>新增规则</button></div>
       <div id="ss-cors-list" class="ss-list"></div>
       <form id="ss-cors-form" autocomplete="off" hidden>
         <h3 id="ss-cors-heading"></h3>
@@ -161,7 +162,7 @@
           </div>
           <div class="ss-record-actions">
             {{if .PauseEditable}}<button type="button" class="cf-account-state" data-account-id="{{.AccountID}}" data-account-label="{{.Label}}" data-paused="{{.Paused}}">{{if .Paused}}恢复写入{{else}}暂停写入{{end}}</button>{{end}}
-            {{if and $.CloudflareOAuthEnabled .Managed}}<button type="button" class="cf-oauth-reauthorize" data-account-id="{{.AccountID}}" data-account-label="{{.Label}}">登录 / 添加 Bucket</button>{{end}}
+            {{if and $.CloudflareOAuthEnabled .PauseEditable}}<button type="button" class="cf-oauth-reauthorize" data-account-id="{{.AccountID}}" data-account-label="{{.Label}}">登录 / 添加 Bucket</button>{{end}}
             {{if .ProxyEditable}}<button type="button" class="cf-proxy-edit" data-account-id="{{.AccountID}}" data-account-label="{{.Label}}" data-current-proxy="{{.Proxy}}">设置 API 代理</button>{{else}}<small>缺少 Account ID</small>{{end}}
           </div>
         </article>

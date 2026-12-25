@@ -21,6 +21,10 @@ import (
 
 type onboardingBackendStub struct{}
 
+func (onboardingBackendStub) SyncAuthorizedAccount(context.Context, string, string, string, string) (*backendmanage.View, error) {
+	return nil, nil
+}
+
 func (onboardingBackendStub) CreateProvisioned(context.Context, *backendmanage.CreateRequest, backendmanage.Connection) (backendmanage.View, error) {
 	return backendmanage.View{}, errors.New("not used")
 }

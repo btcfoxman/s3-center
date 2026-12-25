@@ -28,6 +28,7 @@ import (
 	"github.com/afreidah/s3-orchestrator/internal/backend"
 	"github.com/afreidah/s3-orchestrator/internal/backendmanage"
 	"github.com/afreidah/s3-orchestrator/internal/breaker"
+	"github.com/afreidah/s3-orchestrator/internal/bucketcors"
 	objcache "github.com/afreidah/s3-orchestrator/internal/cache"
 	"github.com/afreidah/s3-orchestrator/internal/cloudflareonboard"
 	"github.com/afreidah/s3-orchestrator/internal/compression"
@@ -218,8 +219,13 @@ func ProvideBackendManagement(i do.Injector) (*backendmanage.Manager, error) {
 			return nil, fmt.Errorf("configured metadata store does not support managed backends")
 		}
 	}
+	var shared *bucketcors.Service
+	if policyStore, ok := store.(bucketcors.Store); ok {
+		shared = &bucketcors.Service{Store: policyStore, Fleet: runtime}
+	}
 	return backendmanage.New(backendmanage.ManagerDeps{
-		Config: cfg, Store: managedStore, Runtime: runtime, BreakerRegistry: registry,
+		SharedCORS: shared,
+		Config:     cfg, Store: managedStore, Runtime: runtime, BreakerRegistry: registry,
 		Definitions: backends.Definitions,
 	})
 }

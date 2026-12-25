@@ -1,4 +1,5 @@
-"""Read-only smoke check against the running application's loopback listener."""
+"""Check live dashboard settings and optionally initialize a shared rule."""
+import base64
 import http.client
 import json
 import subprocess
@@ -8,7 +9,7 @@ from http.cookies import SimpleCookie
 
 
 def request(method, path, body=None, headers=None):
-    connection = http.client.HTTPConnection("127.0.0.1", 48080, timeout=25)
+    connection = http.client.HTTPConnection("127.0.0.1", 48080, timeout=150)
     try:
         connection.request(method, path, body, headers or {})
         response = connection.getresponse()
@@ -63,6 +64,32 @@ def main():
     upload = any(any(origin.startswith("https://*.") for origin in r["AllowedOrigins"]) and "PUT" in r["AllowedMethods"]
                  and "etag" in [s.lower() for s in (r.get("ExposeHeaders") or [])] for r in rules)
     print(f"Primary CORS verified: source={state['source']}, rules={len(rules)}, wildcard PUT with ETag={upload}")
+
+    def shared(action, **fields):
+        status, _, data = request("POST", "/ui/api/bucket-cors", json.dumps(dict(
+            backend="@all", action=action, **fields)), auth)
+        if status != 200:
+            raise SystemExit(f"Shared CORS {action} failed (HTTP {status})")
+        return json.loads(data)
+
+    policy = shared("read")
+    if seed := globals().get("SEED_RULE_B64"):
+        rule = json.loads(base64.b64decode(seed, validate=True))
+        if not any(all(existing.get(k) == v for k, v in rule.items()) for existing in policy["rules"]):
+            if set(rule["AllowedMethods"]) <= {"GET", "HEAD"}:
+                verified = False
+                for target in targets:
+                    status, _, data = request("POST", "/ui/api/bucket-cors", json.dumps(dict(
+                        backend=target["name"], action="check_browser_read", rule=rule)), auth)
+                    passed = status == 200 and json.loads(data).get("verified") is True
+                    print(f"Browser read check {target['bucket']}: {passed}")
+                    verified |= passed
+                if not verified:
+                    raise SystemExit("No upstream passed the presigned browser read check before activation")
+            policy = shared("create", revision=policy["revision"], rule=rule)
+    print(f"Shared CORS rules: {len(policy['rules'])}")
+    for target in policy["targets"]:
+        print(f"Shared CORS bucket {target['bucket']}: {target['state']}")
 
 
 if __name__ == "__main__":

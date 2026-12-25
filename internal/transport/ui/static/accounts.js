@@ -80,7 +80,7 @@
         account_id: values.get('account_id'), jurisdiction: values.get('jurisdiction'),
         bucket: values.get('bucket'), access_key_id: values.get('access_key_id'),
         secret_access_key: values.get('secret_access_key'), proxy_url: values.get('proxy_url'),
-        warning_percent: Number(values.get('warning_percent'))
+        cors_token: values.get('cors_token'), warning_percent: Number(values.get('warning_percent'))
       }).then(function () {
         setStatus(status, 'success', '验证通过，账号已加入调度。正在刷新额度视图…');
         manualForm.reset();
@@ -161,7 +161,7 @@
       }).then(function (body) {
         const message = body.warning
           ? 'Bucket 已接入，但临时引导 Token 自动撤销失败，请立即在 Cloudflare 中手动撤销。'
-          : '凭据已加密保存，临时引导 Token 已撤销，Bucket 已加入调度。正在刷新…';
+          : '账号已同步，所选 Bucket 已接入，临时引导 Token 已撤销。正在刷新…';
         setStatus(oauthStatus, body.warning ? 'error' : 'success', message);
         window.clearTimeout(pollTimer);
         setTimeout(function () { location.reload(); }, body.warning ? 5000 : 850);

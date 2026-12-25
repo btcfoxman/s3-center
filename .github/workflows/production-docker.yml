@@ -5,6 +5,10 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      verify_settings_only:
+        description: Check the deployed dashboard and per-bucket shared CORS status
+        type: boolean
+        default: false
       upgrade_image_only:
         description: Upgrade the existing installation and preserve its live configuration
         type: boolean
@@ -34,8 +38,31 @@ env:
   IMAGE_TAG: sha-${{ github.sha }}
 
 jobs:
+  verify-settings:
+    if: inputs.verify_settings_only
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check the live settings
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          DEPLOY_SERVICE: ${{ secrets.DEPLOY_SERVICE }}
+        run: |
+          set -euo pipefail
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "${DEPLOY_PORT:-22}" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy_key -p "${DEPLOY_PORT:-22}" "$DEPLOY_USER@$DEPLOY_HOST" \
+            "python3 - '$DEPLOY_PATH' '$DEPLOY_SERVICE'" < deploy/production/verify-settings.py
+
   test-build-deploy:
-    if: ${{ !inputs.provision_libapi_token && !inputs.provision_print3d_token && (vars.REGISTRY_TARGET || 'ghcr') == 'ghcr' }}
+    if: ${{ !inputs.verify_settings_only && !inputs.provision_libapi_token && !inputs.provision_print3d_token && (vars.REGISTRY_TARGET || 'ghcr') == 'ghcr' }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -175,14 +202,17 @@ jobs:
       - name: Verify deployed settings through the authenticated dashboard
         if: inputs.upgrade_image_only
         env:
+          SHARED_RULE: ${{ secrets.S3_CENTER_SHARED_CORS_SEED }}
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
           DEPLOY_SERVICE: ${{ secrets.DEPLOY_SERVICE }}
         run: |
-          ssh -i ~/.ssh/deploy_key -p "${DEPLOY_PORT:-22}" "$DEPLOY_USER@$DEPLOY_HOST" \
-            "python3 - '$DEPLOY_PATH' '$DEPLOY_SERVICE'" < deploy/production/verify-settings.py
+          set -euo pipefail
+          { printf 'SEED_RULE_B64="%s"\n' "$(printf '%s' "$SHARED_RULE" | base64 -w0)"; cat deploy/production/verify-settings.py; } |
+            ssh -i ~/.ssh/deploy_key -p "${DEPLOY_PORT:-22}" "$DEPLOY_USER@$DEPLOY_HOST" \
+              "python3 - '$DEPLOY_PATH' '$DEPLOY_SERVICE'"
 
       - name: Sync deployment definition
         if: ${{ !inputs.upgrade_image_only }}

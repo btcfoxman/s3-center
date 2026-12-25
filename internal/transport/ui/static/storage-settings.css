@@ -42,6 +42,9 @@ dialog.storage-settings { box-sizing:border-box; width:min(1000px,calc(100% - 2r
 .ss-note,.ss-panel-head p,.ss-record p { color:var(--text-soft); font-size:.82rem; line-height:1.6; }
 .ss-note { margin:.55rem 0; }
 .ss-note:empty { display:none; }
+.ss-cors-targets { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(16rem,100%),1fr)); gap:.4rem 1rem; }
+.ss-cors-targets div { display:flex; flex-wrap:wrap; gap:.3rem .7rem; align-items:baseline; padding:.55rem 0; border-bottom:1px solid var(--line); font-size:.82rem; }
+.ss-cors-targets span { color:var(--text-soft); font-size:.75rem; }
 .ss-panel-head,.ss-record-title,.ss-record-actions { display:flex; align-items:center; gap:.55rem; flex-wrap:wrap; }
 .ss-panel-head { justify-content:space-between; margin:.3rem 0 1rem; }
 .ss-panel-head h3,.ss-policy-form h4 { margin:0; font-size:1rem; }

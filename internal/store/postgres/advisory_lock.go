@@ -18,6 +18,7 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"github.com/afreidah/s3-orchestrator/internal/store/core"
 	"time"
 )
 
@@ -54,5 +55,8 @@ func (s *Store) WithAdvisoryLock(ctx context.Context, lockID int64, fn func(ctx 
 		_, _ = conn.Exec(unlockCtx, "SELECT pg_advisory_unlock($1)", lockID)
 	}()
 
+	if lockID == core.LockBucketCORS {
+		ctx = context.WithValue(ctx, corsConnectionKey{}, conn)
+	}
 	return true, fn(ctx)
 }

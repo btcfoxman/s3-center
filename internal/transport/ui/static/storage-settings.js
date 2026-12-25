@@ -8,6 +8,7 @@
   const tokenTab = el('ss-token-tab');
   const status = el('ss-status');
   let cors, tokens, ruleIndex, originalName;
+  let sharedAvailable = false;
 
   const lines = text => text.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
   const headers = text => text.split(',').map(s => s.trim()).filter(Boolean);
@@ -69,7 +70,7 @@
     const rule = isNew ? {AllowedMethods:['PUT'], AllowedHeaders:['Content-Type','x-amz-meta-upload-id'], ExposeHeaders:['ETag'], MaxAgeSeconds:600} : cors.rules[index];
     if (isNew) clearSelection('ss-cors-list');
     el('ss-cors-form').hidden = false;
-    const editable = cors.source === 'live';
+    const editable = cors.source === 'live' || cors.source === 'shared';
     el('ss-cors-heading').textContent = editable ? (isNew ? '新增规则' : '编辑规则') : '规则详情';
     for (const field of el('ss-cors-form').querySelectorAll('input,textarea')) field.disabled = !editable;
     el('ss-cors-actions').hidden = !editable;
@@ -80,12 +81,19 @@
     el('ss-expose').value = (rule.ExposeHeaders || []).join(', ');
     el('ss-age').value = rule.MaxAgeSeconds ?? '';
     el('ss-rule-id').value = rule.ID ?? '';
+    el('ss-rule-id').parentElement.hidden = cors.source === 'shared';
     if (editable) el('ss-origins').focus();
   }
   function corsRequest(action, extra = {}) {
     return request('bucket-cors', {backend:bucket.value, cloudflare_token:el('ss-cf-token').value, action, ...extra});
   }
   async function readRules() {
+    const shared = bucket.value === '@all';
+    el('ss-cf-auth').hidden = shared;
+    el('ss-cors-sync').hidden = !sharedAvailable;
+    const targets = el('ss-cors-targets');
+    targets.replaceChildren();
+    targets.hidden = true;
     cors = undefined;
     el('ss-cors-form').hidden = true;
     el('ss-cors-new').disabled = true;
@@ -94,18 +102,33 @@
     el('ss-cors-source').textContent = '';
     if (!bucket.value) return '没有可管理的实际存储桶。';
     cors = await corsRequest('read');
-    const editable = cors.source === 'live';
+    const editable = cors.source === 'live' || cors.source === 'shared';
     const observed = cors.observed_at && new Date(cors.observed_at).toLocaleString();
-    el('ss-cors-source').textContent = editable ? '已从存储桶读取实时规则。'
+    el('ss-cors-source').textContent = shared ? '共享规则适用于所有已接入的存储桶，新桶接入时自动同步。'
+      : editable ? '已从存储桶读取实时规则。'
       : observed ? '只读 · 最近同步于 ' + observed + '。连接管理凭据可刷新并编辑。'
       : '连接管理凭据后，可查看和编辑这个桶的跨域规则。';
     el('ss-cors-list').hidden = cors.source === 'authorization_required';
+    if (shared && cors.targets.length) {
+      const states = {pending:'待同步', verified:'已回读存储桶', browser_verified:'跨域读取已实测', authorization_required:'待账号授权', failed:'同步失败'};
+      for (const t of cors.targets) {
+        const item = document.createElement('div');
+        const name = document.createElement('strong');
+        const state = document.createElement('span');
+        name.textContent = t.bucket;
+        state.textContent = states[t.state] || '待同步';
+        if (t.observed_at) state.textContent += ' · ' + new Date(t.observed_at).toLocaleString();
+        item.append(name, state);
+        targets.append(item);
+      }
+      targets.hidden = false;
+    }
     cors.rules.forEach((rule,index) => {
       const detail = [(rule.AllowedMethods || []).join(' / '), (rule.ExposeHeaders || []).join(', ')].filter(Boolean).join(' · ');
       row(list, rule.AllowedOrigins.join(', '), detail, () => fillRule(index));
     });
     el('ss-cors-new').disabled = !editable;
-    if (!cors.rules.length) list.textContent = '当前桶还没有 CORS 规则。';
+    if (!cors.rules.length) list.textContent = shared ? '尚未设置共享规则。' : '当前桶还没有 CORS 规则。';
   }
   async function openCORS() {
     tab('ss-cors');
@@ -114,6 +137,8 @@
     el('ss-cors-form').hidden = true;
     el('ss-cors-new').disabled = true;
     const result = await request('bucket-cors');
+    sharedAvailable = result.shared;
+    if (sharedAvailable) bucket.add(new Option('所有桶（含后续新增）', '@all'));
     result.backends.forEach(b => bucket.add(new Option(b.bucket + ' · ' + b.name, b.name)));
     return readRules();
   }
@@ -149,6 +174,11 @@
     run(readRules);
   };
   el('ss-cors-read').onclick = () => run(readRules);
+  el('ss-cors-sync').onclick = () => run(async () => {
+    await corsRequest(bucket.value === '@all' ? 'sync' : 'sync_shared');
+    await readRules();
+    return bucket.value === '@all' ? '已检查各桶同步状态。' : '已回读并核验共享规则。';
+  });
   el('ss-cf-connect').onclick = () => {
     if (!el('ss-cf-token').value.trim()) { el('ss-cf-token').focus(); return; }
     run(readRules);
@@ -158,11 +188,11 @@
     await corsRequest(action, {revision:cors.revision, index:ruleIndex, rule});
     try { await readRules(); }
     catch (error) { throw new Error('已提交，请重新读取规则。' + error.message); }
-    return '已更新桶 CORS。';
+    return bucket.value === '@all' ? '已保存共享规则，各桶的核验结果见上方。' : '已更新桶 CORS。';
   }
   el('ss-cors-form').onsubmit = event => {
     event.preventDefault();
-    if (cors?.source !== 'live') return;
+    if (!['live','shared'].includes(cors?.source)) return;
     const rule = {
       AllowedOrigins:lines(el('ss-origins').value), AllowedMethods:values('ss-methods'),
       AllowedHeaders:headers(el('ss-headers').value), ExposeHeaders:headers(el('ss-expose').value),

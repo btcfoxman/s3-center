@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/afreidah/s3-orchestrator/internal/backend"
+	"github.com/afreidah/s3-orchestrator/internal/bucketcors"
 	"github.com/afreidah/s3-orchestrator/internal/config"
 	"github.com/afreidah/s3-orchestrator/internal/directupload"
 	"github.com/afreidah/s3-orchestrator/internal/store/core"
@@ -459,6 +460,8 @@ func decodeRequest(w http.ResponseWriter, r *http.Request, out any) bool {
 func writeManagerError(w http.ResponseWriter, err error) {
 	status, code := http.StatusBadRequest, "invalid_request"
 	switch {
+	case errors.Is(err, bucketcors.ErrNotReady):
+		status, code = http.StatusServiceUnavailable, "bucket_cors_pending"
 	case errors.Is(err, core.ErrNoSpaceAvailable):
 		status, code = http.StatusInsufficientStorage, "insufficient_capacity"
 	case errors.Is(err, core.ErrUploadSessionNotFound):

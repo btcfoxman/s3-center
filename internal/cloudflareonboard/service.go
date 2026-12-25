@@ -43,6 +43,7 @@ var (
 // BackendManager is the runtime-backend surface needed after browser-assisted
 // authorization succeeds.
 type BackendManager interface {
+	SyncAuthorizedAccount(context.Context, string, string, string, string) (*backendmanage.View, error)
 	CreateProvisioned(context.Context, *backendmanage.CreateRequest, backendmanage.Connection) (backendmanage.View, error)
 	ConnectionForAccount(string) (backendmanage.AccountConnection, error)
 	HasBackend(string) bool
@@ -520,42 +521,50 @@ func (s *Service) Complete(ctx context.Context, request CompleteRequest) (backen
 		backendName = s.uniqueBackendName(account.ID, bucket.Name)
 	}
 	client := s.httpClient(proxyURL)
-	accessKeyID, secretAccessKey, err := s.createBucketToken(ctx, client, accessToken, account, bucket)
+	selected, err := s.backends.SyncAuthorizedAccount(ctx, account.ID, bucket.Name, bucket.Jurisdiction, accessToken)
+	var view backendmanage.View
+	if selected != nil {
+		view = *selected
+	}
+	if err == nil && selected == nil {
+		var accessKeyID, secretAccessKey string
+		accessKeyID, secretAccessKey, err = s.createBucketToken(ctx, client, accessToken, account, bucket)
+		if err == nil {
+			view, err = s.createProvisionedAfterActivation(ctx, &backendmanage.CreateRequest{
+				Name: backendName, AccountLabel: account.Name, AccountID: account.ID,
+				Jurisdiction: bucket.Jurisdiction, Bucket: bucket.Name,
+				AccessKeyID: accessKeyID, SecretAccessKey: secretAccessKey,
+				ProxyURL: proxyURL, WarningPercent: request.WarningPercent, CORSToken: accessToken,
+			}, backendmanage.Connection{
+				IdentityID: identityID, ProfileID: profileID,
+				AuthMode: "cloudflare_connector", AuthorizedAt: s.now().UTC(),
+			})
+			if err != nil {
+				if revokeErr := s.deleteAccountToken(ctx, client, accessToken, account.ID, accessKeyID); revokeErr != nil {
+					err = errors.Join(err, fmt.Errorf("revoke unused R2 token: %w", revokeErr))
+				}
+			}
+		}
+	}
 	if err == nil {
-		view, createErr := s.createProvisionedAfterActivation(ctx, &backendmanage.CreateRequest{
-			Name: backendName, AccountLabel: account.Name, AccountID: account.ID,
-			Jurisdiction: bucket.Jurisdiction, Bucket: bucket.Name,
-			AccessKeyID: accessKeyID, SecretAccessKey: secretAccessKey,
-			ProxyURL: proxyURL, WarningPercent: request.WarningPercent,
-		}, backendmanage.Connection{
-			IdentityID: identityID, ProfileID: profileID,
-			AuthMode: "cloudflare_connector", AuthorizedAt: s.now().UTC(),
-		})
-		if createErr == nil {
-			revokeErr := s.deleteBootstrapToken(ctx, client, accessToken, bootstrap)
-			warning := ""
-			if revokeErr != nil {
-				warning = "Bucket is connected, but the temporary Cloudflare bootstrap token could not be revoked automatically; revoke it in Cloudflare"
-			}
-			s.mu.Lock()
-			if current := s.sessions[item.ID]; current != nil {
-				current.Status = "complete"
-				current.AccessToken = ""
-				current.BootstrapTokenID = ""
-				current.LastError = warning
-				copyOfView := view
-				current.Result = &copyOfView
-				delete(s.tickets, current.Ticket)
-				delete(s.reportTokens, current.ReportToken)
-			}
-			s.mu.Unlock()
-			return view, nil
-		}
-		revokeErr := s.deleteAccountToken(ctx, client, accessToken, account.ID, accessKeyID)
-		err = createErr
+		revokeErr := s.deleteBootstrapToken(ctx, client, accessToken, bootstrap)
+		warning := ""
 		if revokeErr != nil {
-			err = errors.Join(err, fmt.Errorf("revoke unused R2 token: %w", revokeErr))
+			warning = "Bucket is connected, but the temporary Cloudflare bootstrap token could not be revoked automatically; revoke it in Cloudflare"
 		}
+		s.mu.Lock()
+		if current := s.sessions[item.ID]; current != nil {
+			current.Status = "complete"
+			current.AccessToken = ""
+			current.BootstrapTokenID = ""
+			current.LastError = warning
+			copyOfView := view
+			current.Result = &copyOfView
+			delete(s.tickets, current.Ticket)
+			delete(s.reportTokens, current.ReportToken)
+		}
+		s.mu.Unlock()
+		return view, nil
 	}
 	err = redactProxyError(err, proxyURL)
 	s.mu.Lock()
