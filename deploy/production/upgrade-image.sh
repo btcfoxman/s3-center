@@ -58,12 +58,19 @@ PY
 done
 [[ "${verified:-}" == yes ]] || { echo 'Artifact download or verification failed'; exit 1; }
 docker load --input "$tmp/image.tar.gz" >/dev/null
+echo 'Verified CI archive loaded'
 test -s .image.env
 cp .image.env "$tmp/previous"
 awk -v tag="$image_tag" '/^IMAGE_TAG=/ {$0="IMAGE_TAG="tag; found=1} {print} END {if (!found) exit 1}' .image.env > "$tmp/next"
 compose() { docker compose --env-file .env --env-file "$1" "${@:2}"; }
-reference=$(compose "$tmp/next" config --images "$service")
+# Compose may include dependency images even when a service was specified.
+# Select that service's image in the resolved model without logging its env.
+service_ref() {
+  compose "$1" config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"][sys.argv[1]]["image"])' "$service"
+}
+reference=$(service_ref "$tmp/next")
 test "$(docker image inspect --format '{{.Id}}' "$reference")" = "$expected_id"
+echo 'Application image identity verified'
 ready() {
   for _ in $(seq 1 30); do
     if curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:48080/health/ready >/dev/null 2>&1; then return 0; fi
@@ -74,8 +81,9 @@ ready() {
 previous_cid=$(compose "$tmp/previous" ps -q "$service")
 test -n "$previous_cid"
 previous_id=$(docker inspect --format '{{.Image}}' "$previous_cid")
-previous_ref=$(compose "$tmp/previous" config --images "$service")
+previous_ref=$(service_ref "$tmp/previous")
 test "$(docker image inspect --format '{{.Id}}' "$previous_ref")" = "$previous_id"
+echo 'Rollback image identity verified'
 if compose "$tmp/next" up -d --no-deps --no-build --pull never "$service" && ready &&
    test "$(docker inspect --format '{{.Image}}' "$(compose "$tmp/next" ps -q "$service")")" = "$expected_id"; then
   cp .image.env .image.env.previous
