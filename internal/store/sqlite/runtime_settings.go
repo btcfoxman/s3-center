@@ -22,6 +22,22 @@ func (s *Store) GetRuntimeSetting(ctx context.Context, key string) (string, bool
 	return value, true, nil
 }
 
+// CompareAndSwapRuntimeSetting creates an absent setting or replaces the exact observed value.
+func (s *Store) CompareAndSwapRuntimeSetting(ctx context.Context, key, previous, value string) (bool, error) {
+	var result sql.Result
+	var err error
+	if previous == "" {
+		result, err = s.db.ExecContext(ctx, `INSERT INTO runtime_settings(setting_key,setting_value) VALUES (?,?) ON CONFLICT(setting_key) DO NOTHING`, key, value)
+	} else {
+		result, err = s.db.ExecContext(ctx, `UPDATE runtime_settings SET setting_value=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE setting_key=? AND setting_value=?`, value, key, previous)
+	}
+	if err != nil {
+		return false, err
+	}
+	count, err := result.RowsAffected()
+	return count == 1, err
+}
+
 func (s *Store) SetRuntimeSetting(ctx context.Context, key, value string) error {
 	key = strings.TrimSpace(key)
 	if key == "" {

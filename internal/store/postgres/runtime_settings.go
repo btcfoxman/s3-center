@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func (s *Store) GetRuntimeSetting(ctx context.Context, key string) (string, bool, error) {
@@ -21,6 +22,18 @@ func (s *Store) GetRuntimeSetting(ctx context.Context, key string) (string, bool
 		return "", false, fmt.Errorf("get runtime setting: %w", err)
 	}
 	return value, true, nil
+}
+
+// CompareAndSwapRuntimeSetting creates an absent setting or replaces the exact observed value.
+func (s *Store) CompareAndSwapRuntimeSetting(ctx context.Context, key, previous, value string) (bool, error) {
+	var tag pgconn.CommandTag
+	var err error
+	if previous == "" {
+		tag, err = s.pool.Exec(ctx, `INSERT INTO runtime_settings(setting_key,setting_value) VALUES ($1,$2) ON CONFLICT (setting_key) DO NOTHING`, key, value)
+	} else {
+		tag, err = s.pool.Exec(ctx, `UPDATE runtime_settings SET setting_value=$3, updated_at=NOW() WHERE setting_key=$1 AND setting_value=$2`, key, previous, value)
+	}
+	return tag.RowsAffected() == 1, err
 }
 
 func (s *Store) SetRuntimeSetting(ctx context.Context, key, value string) error {

@@ -1,0 +1,42 @@
+dialog.storage-settings { width:min(680px,calc(100vw - 2rem)); max-height:85dvh; overflow:auto; padding:clamp(1rem,3vw,1.7rem); color:var(--text); }
+.storage-settings [hidden] { display:none !important; }
+.ss-heading,.ss-toolbar,.ss-actions,.ss-secret,.ss-tabs { display:flex; align-items:center; gap:.6rem; }
+.ss-heading { justify-content:space-between; margin-bottom:1rem; }
+.ss-heading h2,.ss-toolbar h3,.storage-settings form h3 { margin:0; }
+.storage-settings h3 { font-size:1rem; }
+.storage-settings fieldset { margin:0; border:0; min-width:0; padding:0; }
+.storage-settings button { cursor:pointer; color:var(--text-soft); background:var(--panel-raised); border:1px solid var(--line); border-radius:7px; padding:.42rem .7rem; font:inherit; font-size:.8rem; }
+.storage-settings button:disabled { opacity:.5; cursor:wait; }
+.ss-tabs { flex-wrap:wrap; border-bottom:1px solid var(--line); margin-bottom:1rem; gap:1rem; }
+.ss-tabs button { border:0; border-bottom:2px solid transparent; border-radius:0; background:transparent; padding:.6rem .15rem; }
+.ss-tabs button[aria-pressed=true] { color:var(--mint); border-bottom-color:var(--mint); }
+.storage-settings section > label,.storage-settings form > label,.ss-grid label,.storage-settings details label { display:grid; gap:.35rem; color:var(--text-soft); font-size:.82rem; }
+.storage-settings :is(input:not([type=checkbox]),textarea,select) { box-sizing:border-box; width:100%; min-width:0; padding:.55rem .7rem; border:1px solid var(--line); border-radius:7px; background:var(--panel-raised); color:var(--text); font: .85rem var(--mono); }
+.storage-settings textarea { resize:vertical; }
+.storage-settings small,.storage-settings details p { color:var(--muted); font-size:.74rem; }
+.storage-settings details { margin-top:.65rem; font-size:.8rem; }
+.storage-settings details summary { cursor:pointer; color:var(--text-soft); }
+.storage-settings details label { margin-top:.5rem; }
+.ss-toolbar { margin:.9rem 0 .55rem; flex-wrap:wrap; }
+.ss-toolbar h3 { flex:1; }
+.ss-list { display:grid; gap:.3rem; max-height:15rem; overflow-y:auto; font-size:.85rem; }
+.ss-list button { display:flex; gap:.7rem; justify-content:space-between; align-items:baseline; text-align:left; }
+.ss-list strong,.ss-list small { font-family:var(--mono); overflow-wrap:anywhere; }
+.ss-list [aria-current=true] { border-color:var(--mint); }
+.storage-settings form { display:grid; gap:.8rem; border-top:1px solid var(--line); padding-top:.85rem; margin-top:.9rem; }
+.ss-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.7rem; }
+.storage-settings .ss-checks { display:flex; flex-wrap:wrap; gap:.25rem .8rem; color:var(--text-soft); font-size:.8rem; }
+.ss-checks legend { margin-bottom:.3rem; }
+.ss-checks label { display:inline-flex; gap:.25rem; align-items:center; font-family:var(--mono); }
+.ss-secret button { flex-shrink:0; }
+.ss-actions { justify-content:flex-end; }
+.ss-actions .ss-save { background:var(--mint); color:#06110e; font-weight:700; }
+.storage-settings .form-status { margin:.75rem 0 0; }
+.storage-settings .form-status:empty { display:none; }
+@media(max-width:540px) { .ss-grid {grid-template-columns:1fr;} .ss-list button {align-items:flex-start; flex-direction:column; gap:.15rem;} }
+
+.storage-settings .ss-account { margin:.6rem 0; padding:.7rem 0; border-bottom:1px solid var(--line); }
+.ss-account button { margin:.4rem .35rem 0 0; }
+.storage-settings .retention-layout,.storage-settings .retention-safety-grid { grid-template-columns:1fr; }
+.storage-settings .presign-settings-dialog { width:auto; max-width:100%; padding:0; }
+.storage-settings #ss-general .config-grid { grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); }

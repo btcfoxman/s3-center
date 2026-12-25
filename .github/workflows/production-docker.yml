@@ -5,6 +5,10 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      upgrade_image_only:
+        description: Upgrade the existing installation and preserve its live configuration
+        type: boolean
+        default: false
       provision_print3d_token:
         description: Apply Print3D storage scope without changing the deployed image
         type: boolean
@@ -21,6 +25,7 @@ concurrency:
 permissions:
   contents: read
   packages: write
+  actions: read
 
 env:
   IMAGE_REGISTRY: ghcr.io
@@ -39,6 +44,7 @@ jobs:
 
       - name: Validate production control script
         run: |
+          bash -n deploy/production/upgrade-image.sh
           bash -n deploy/production/s3-centerctl
           deploy/production/s3-centerctl --help >/dev/null
 
@@ -62,6 +68,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push image
+        id: published
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -87,7 +94,72 @@ jobs:
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -p "${DEPLOY_PORT:-22}" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
 
+      - name: Package the published image for a configuration-preserving upgrade
+        if: inputs.upgrade_image_only
+        id: archive
+        env:
+          DIGEST: ${{ steps.published.outputs.digest }}
+        run: |
+          set -euo pipefail
+          repo="$IMAGE_REGISTRY/$IMAGE_NAMESPACE/$IMAGE_NAME"
+          docker pull "$repo@$DIGEST"
+          docker tag "$repo@$DIGEST" "$repo:$IMAGE_TAG"
+          docker save "$repo:$IMAGE_TAG" | gzip -1 > "$RUNNER_TEMP/image.tar.gz"
+          echo "sha=$(sha256sum "$RUNNER_TEMP/image.tar.gz" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "id=$(docker image inspect --format '{{.Id}}' "$repo@$DIGEST")" >> "$GITHUB_OUTPUT"
+
+      - name: Publish verified deployment archive
+        if: inputs.upgrade_image_only
+        id: artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: production-image-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/image.tar.gz
+          compression-level: 0
+          retention-days: 1
+
+      - name: Upgrade the application image and verify readiness
+        if: inputs.upgrade_image_only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ steps.artifact.outputs.artifact-id }}
+          ARCHIVE_SHA: ${{ steps.archive.outputs.sha }}
+          IMAGE_ID: ${{ steps.archive.outputs.id }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          DEPLOY_SERVICE: ${{ secrets.DEPLOY_SERVICE }}
+        run: |
+          set -euo pipefail
+          signed_url=$(python3 - <<'PY'
+          import os, requests
+          headers = {'Authorization': 'Bearer ' + os.environ['GH_TOKEN']}
+          endpoint = f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}/actions/artifacts/{os.environ['ARTIFACT']}/zip"
+          reply = requests.get(endpoint, headers=headers, allow_redirects=False, timeout=20)
+          if reply.status_code != 302 or not reply.headers.get('Location','').startswith('https://'):
+              raise SystemExit(f'Artifact URL unavailable (HTTP {reply.status_code})')
+          print(reply.headers['Location'])
+          PY
+          )
+          { printf 'artifact_url=%q\n' "$signed_url"; cat deploy/production/upgrade-image.sh; } |
+            ssh -i ~/.ssh/deploy_key -p "${DEPLOY_PORT:-22}" "$DEPLOY_USER@$DEPLOY_HOST" \
+              "bash -s -- '$DEPLOY_PATH' '$DEPLOY_SERVICE' '$IMAGE_TAG' '$ARCHIVE_SHA' '$IMAGE_ID'"
+
+      - name: Verify deployed settings through the authenticated dashboard
+        if: inputs.upgrade_image_only
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          DEPLOY_SERVICE: ${{ secrets.DEPLOY_SERVICE }}
+        run: |
+          ssh -i ~/.ssh/deploy_key -p "${DEPLOY_PORT:-22}" "$DEPLOY_USER@$DEPLOY_HOST" \
+            "python3 - '$DEPLOY_PATH' '$DEPLOY_SERVICE'" < deploy/production/verify-settings.py
+
       - name: Sync deployment definition
+        if: ${{ !inputs.upgrade_image_only }}
         shell: bash
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -109,6 +181,7 @@ jobs:
             "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/"
 
       - name: Ensure managed-backend encryption key
+        if: ${{ !inputs.upgrade_image_only }}
         shell: bash
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -126,6 +199,7 @@ jobs:
              test \"\$length\" -ge 32; echo 'managed-backend encryption key is ready'"
 
       - name: Sync direct API token
+        if: ${{ !inputs.upgrade_image_only }}
         shell: bash
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -145,6 +219,7 @@ jobs:
              chmod 600 \"\$tmp\"; mv \"\$tmp\" .env; echo 'direct API token is ready'"
 
       - name: Deploy and verify
+        if: ${{ !inputs.upgrade_image_only }}
         shell: bash
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -162,6 +237,7 @@ jobs:
              docker compose ps; docker compose logs --tail=120 '$DEPLOY_SERVICE'; exit 1"
 
       - name: Install manual service controls
+        if: ${{ !inputs.upgrade_image_only }}
         shell: bash
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -183,6 +259,7 @@ jobs:
              chmod 755 s3-centerctl; ./s3-centerctl image; ./s3-centerctl status"
 
       - name: Configure Cloudflare Tunnel routes
+        if: ${{ !inputs.upgrade_image_only }}
         shell: bash
         env:
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
@@ -221,6 +298,7 @@ jobs:
           done
 
       - name: Enable isolated Cloudflare connector
+        if: ${{ !inputs.upgrade_image_only }}
         shell: bash
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -230,6 +308,7 @@ jobs:
         run: bash deploy/production/provision-cloudflare-oauth.sh
 
       - name: Reload connector configuration and verify
+        if: ${{ !inputs.upgrade_image_only }}
         shell: bash
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}

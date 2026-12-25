@@ -38,6 +38,10 @@ var staticFS, _ = fs.Sub(embeddedFS, "static")
 // parse step.
 func loadTemplates() *template.Template {
 	funcMap := template.FuncMap{
+		"corsMethods": func() []string { return []string{"GET", "HEAD", "PUT", "POST", "DELETE"} },
+		"tokenScopes": func() []string {
+			return []string{"uploads:write", "uploads:read", "objects:read", "objects:list", "objects:delete"}
+		},
 		"formatBytes":    humanize.Bytes,
 		"formatNumber":   formatNumber,
 		"formatDuration": humanize.Duration,

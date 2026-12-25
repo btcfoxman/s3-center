@@ -175,17 +175,20 @@ func ProvideUIHandler(i do.Injector) (*ui.Handler, error) {
 	opsSvc := resolve[*ops.Services](r)
 	backendManagement := resolve[*backendmanage.Manager](r)
 	cloudflareOnboarding := resolve[*cloudflareonboard.Service](r)
+	runtime := resolve[*infra.BackendRuntime](r)
 	stores := resolve[core.MetadataStore](r)
 	if r.err != nil {
 		return nil, r.err
 	}
 	var presignSettings ui.PresignSettingsOps
+	var tokens *directupload.TokenRegistry
 	if cfg.DirectUpload.Enabled {
 		manager, err := do.Invoke[*directupload.Manager](i)
 		if err != nil {
 			return nil, err
 		}
 		presignSettings = manager
+		tokens = manager.Tokens
 	}
 
 	var lifecyclePolicies core.LifecyclePolicyStore
@@ -210,6 +213,9 @@ func ProvideUIHandler(i do.Injector) (*ui.Handler, error) {
 		CloudflareOnboarding: cloudflareOnboarding,
 		LifecyclePolicies:    lifecyclePolicies,
 		PresignSettings:      presignSettings,
+		TokenRegistry:        tokens,
+		CORSFleet:            runtime,
+		CORSLock:             stores,
 	}), nil
 }
 

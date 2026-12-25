@@ -53,4 +53,6 @@ const (
 	LockScrubber int64 = 1010
 	// LockPendingReaper is held by the pending-intent reaper.
 	LockPendingReaper int64 = 1011
+	// LockBucketCORS serializes full-policy replacements by management instances.
+	LockBucketCORS int64 = 1012
 )

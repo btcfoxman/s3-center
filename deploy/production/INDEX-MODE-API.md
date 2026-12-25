@@ -46,7 +46,7 @@ direct_upload:
       prefixes: ["partners/acme/"]
 ```
 
-只读系统可只分配 `objects:read`、`objects:list`；无需删除时不要分配 `objects:delete`。真实 Token 只写入服务器 Secret/`.env`，不能提交到 Git。新增、轮换或吊销 Token 后需要重启当前服务进程生效。
+只读系统可只分配 `objects:read`、`objects:list`；无需删除时不要分配 `objects:delete`。真实 Token 只写入服务器 Secret/`.env`，不能提交到 Git。直接修改 YAML 时需要重启服务。管理员也可在「设置 → Bearer Token」新增、编辑或删除凭据；弹窗中的改动保存在数据库，下一次控制 API 请求即生效。仅改权限时密钥可留空，已签发的上游 URL 按原有效期到期。
 
 ## 2. 数据路径
 
@@ -370,6 +370,8 @@ with requests.request(request["method"], request["url"],
   }
 ]
 ```
+
+管理员可在「设置 → 桶 CORS」选择实际存储桶，读取现有规则并逐条新增、编辑或删除。若上游桶凭据权限不足，R2 管理员可在弹窗内临时提供对应账号具备桶配置权限的 Cloudflare API Token。
 
 第三方网页不应直接持有长期 S3 Center Token。推荐由第三方自己的后端调用控制 API，再把短时上游请求转交给已登录的浏览器。因为对象可能分布在多个 Account/Bucket，CORS 必须在所有可选上游上保持一致。
 

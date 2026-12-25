@@ -39,6 +39,7 @@ import (
 	"github.com/afreidah/s3-orchestrator/internal/backendmanage"
 	"github.com/afreidah/s3-orchestrator/internal/cloudflareonboard"
 	"github.com/afreidah/s3-orchestrator/internal/config"
+	"github.com/afreidah/s3-orchestrator/internal/directupload"
 	"github.com/afreidah/s3-orchestrator/internal/observe/logfmt"
 	"github.com/afreidah/s3-orchestrator/internal/observe/telemetry"
 	"github.com/afreidah/s3-orchestrator/internal/ops"
@@ -106,6 +107,9 @@ type Deps struct {
 	CloudflareOnboarding *cloudflareonboard.Service
 	LifecyclePolicies    core.LifecyclePolicyStore
 	PresignSettings      PresignSettingsOps
+	TokenRegistry        *directupload.TokenRegistry
+	CORSFleet            CORSFleet
+	CORSLock             core.AdvisoryLocker
 }
 
 // Handler serves the web UI dashboard.
@@ -128,6 +132,9 @@ type Handler struct {
 	cloudflareOnboarding *cloudflareonboard.Service
 	lifecyclePolicies    core.LifecyclePolicyStore
 	presignSettings      PresignSettingsOps
+	tokens               *directupload.TokenRegistry
+	corsFleet            CORSFleet
+	corsLock             core.AdvisoryLocker
 	prefix               string
 	adminKey             string
 	adminSecret          string
@@ -167,6 +174,9 @@ func New(d *Deps) *Handler {
 		cloudflareOnboarding: d.CloudflareOnboarding,
 		lifecyclePolicies:    d.LifecyclePolicies,
 		presignSettings:      d.PresignSettings,
+		tokens:               d.TokenRegistry,
+		corsFleet:            d.CORSFleet,
+		corsLock:             d.CORSLock,
 		adminKey:             d.Cfg.UI.AdminKey,
 		adminSecret:          d.Cfg.UI.AdminSecret,
 		sessionKey:           deriveSessionKey(&d.Cfg.UI),

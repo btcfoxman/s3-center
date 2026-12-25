@@ -27,6 +27,7 @@ type CreateResult struct {
 }
 
 type Manager struct {
+	Tokens   *TokenRegistry
 	cfg      config.DirectUploadConfig
 	store    core.DirectUploadStore
 	metadata core.MetadataStore
@@ -78,7 +79,7 @@ func NewWithFleet(cfg *config.DirectUploadConfig, store core.MetadataStore, flee
 		allowed[b.Name] = struct{}{}
 	}
 	settings, _ := store.(core.RuntimeSettingsStore)
-	return &Manager{cfg: *cfg, store: direct, metadata: store, settings: settings, fleet: fleet, buckets: allowed, log: slog.Default().With("component", "direct_upload")}, nil
+	return &Manager{Tokens: NewTokenRegistry(cfg.Tokens, settings), cfg: *cfg, store: direct, metadata: store, settings: settings, fleet: fleet, buckets: allowed, log: slog.Default().With("component", "direct_upload")}, nil
 }
 
 func newID() (string, error) {

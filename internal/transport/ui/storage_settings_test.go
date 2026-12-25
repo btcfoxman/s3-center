@@ -1,0 +1,80 @@
+package ui
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"github.com/afreidah/s3-orchestrator/internal/backend"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"testing"
+)
+
+type corsFixture struct {
+	backend.ObjectBackend
+	rules []types.CORSRule
+}
+
+func (f *corsFixture) CORSBucket() string                               { return "physical-bucket" }
+func (f *corsFixture) CORSIdentity() string                             { return "test/physical-bucket" }
+func (f *corsFixture) BackendOrder() []string                           { return []string{"r2"} }
+func (f *corsFixture) GetBackend(string) (backend.ObjectBackend, error) { return f, nil }
+func (f *corsFixture) ReadCORS(context.Context, string) ([]types.CORSRule, error) {
+	return append([]types.CORSRule{}, f.rules...), nil
+}
+func (f *corsFixture) WriteCORS(_ context.Context, _ string, r []types.CORSRule) error {
+	f.rules = r
+	return nil
+}
+func (f *corsFixture) WithAdvisoryLock(ctx context.Context, _ int64, fn func(context.Context) error) (bool, error) {
+	return true, fn(ctx)
+}
+
+func TestBucketCORSChangesOnlySelectedRule(t *testing.T) {
+	h, mux := newTestHandler(t)
+	original := types.CORSRule{AllowedMethods: []string{"GET", "HEAD"}, AllowedOrigins: []string{"https://example.org"}, ExposeHeaders: []string{"ETag"}}
+	fixture := &corsFixture{rules: []types.CORSRule{original}}
+	h.corsFleet = fixture
+	h.corsLock = fixture
+	post := func(req corsChange, wantStatus int) *httptest.ResponseRecorder {
+		t.Helper()
+		req.Backend = "r2"
+		data, err := json.Marshal(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := authedRequest(t, h, mux, http.MethodPost, "/ui/api/bucket-cors", bytes.NewReader(data))
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != wantStatus {
+			t.Fatalf("status=%d want=%d: %s", w.Code, wantStatus, w.Body.String())
+		}
+		return w
+	}
+	revision := func() string {
+		w := post(corsChange{Action: "read"}, 200)
+		var state corsSnapshot
+		if err := json.Unmarshal(w.Body.Bytes(), &state); err != nil {
+			t.Fatal(err)
+		}
+		return state.Revision
+	}
+	next := corsChange{Action: "create", Revision: revision(), Rule: types.CORSRule{AllowedMethods: []string{"PUT"}, AllowedOrigins: []string{"https://*.example.org"}, ExposeHeaders: []string{"ETag"}}}
+	post(next, 204)
+	post(next, 409)
+	i := 1
+	next.Index = &i
+	next.Action = "update"
+	next.Revision = revision()
+	next.Rule.AllowedOrigins = []string{"https://site.example.org"}
+	post(next, 204)
+	if len(fixture.rules) != 2 || !reflect.DeepEqual(fixture.rules[0], original) || !reflect.DeepEqual(fixture.rules[1], next.Rule) {
+		t.Fatalf("unexpected updated rules: %#v", fixture.rules)
+	}
+	post(corsChange{Action: "delete", Index: &i, Revision: revision()}, 204)
+	if len(fixture.rules) != 1 || !reflect.DeepEqual(fixture.rules[0], original) {
+		t.Fatal("unrelated rule was modified")
+	}
+}

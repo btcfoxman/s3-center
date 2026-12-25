@@ -3,8 +3,6 @@ package directapi
 
 import (
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -25,15 +23,13 @@ import (
 var consoleHTML string
 
 type token struct {
-	hash     [32]byte
-	scopes   map[string]struct{}
 	buckets  map[string]struct{}
 	prefixes []string
 }
 type Handler struct {
 	manager     *directupload.Manager
 	deleter     ObjectDeleter
-	tokens      []token
+	tokens      *directupload.TokenRegistry
 	consoleHost string
 }
 
@@ -50,18 +46,10 @@ func New(manager *directupload.Manager, cfg config.DirectUploadConfig, deleters 
 	if len(deleters) > 0 {
 		h.deleter = deleters[0]
 	}
-	for _, v := range cfg.Tokens {
-		t := token{
-			hash: sha256.Sum256([]byte(v.Token)), scopes: map[string]struct{}{},
-			buckets: map[string]struct{}{}, prefixes: append([]string(nil), v.Prefixes...),
-		}
-		for _, s := range v.Scopes {
-			t.scopes[s] = struct{}{}
-		}
-		for _, bucket := range v.Buckets {
-			t.buckets[bucket] = struct{}{}
-		}
-		h.tokens = append(h.tokens, t)
+	if manager != nil {
+		h.tokens = manager.Tokens
+	} else {
+		h.tokens = directupload.NewTokenRegistry(cfg.Tokens, nil)
 	}
 	return h
 }
@@ -92,21 +80,21 @@ func (h *Handler) console(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request, scope string) *token {
 	raw := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-	sum := sha256.Sum256([]byte(raw))
-	var matched *token
-	for i := range h.tokens {
-		t := &h.tokens[i]
-		_, ok := t.scopes[scope]
-		if subtle.ConstantTimeCompare(sum[:], t.hash[:]) == 1 && ok {
-			matched = t
-		}
+	policy, err := h.tokens.Authenticate(r.Context(), raw, scope)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "token_settings_unavailable", "Token 设置暂时不可用")
+		return nil
 	}
-	if raw == "" || matched == nil {
+	if policy == nil {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="s3-center"`)
 		writeError(w, http.StatusUnauthorized, "unauthorized", "有效的 Bearer Token 和权限是必需的")
 		return nil
 	}
-	return matched
+	t := &token{buckets: make(map[string]struct{}, len(policy.Buckets)), prefixes: policy.Prefixes}
+	for _, b := range policy.Buckets {
+		t.buckets[b] = struct{}{}
+	}
+	return t
 }
 
 func (t *token) allows(bucket, key string) bool {

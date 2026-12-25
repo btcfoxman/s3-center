@@ -1,0 +1,271 @@
+{{define "storage-settings"}}
+<dialog id="storage-settings" class="storage-settings" aria-labelledby="ss-title">
+  <header class="ss-heading"><h2 id="ss-title">存储设置</h2><button id="ss-close" type="button" class="btn-action">关闭</button></header>
+  <fieldset id="ss-controls">
+    <div class="ss-tabs" role="group" aria-label="设置类别">
+      <button type="button" id="ss-cors-tab" aria-pressed="true">桶 CORS</button>
+      {{if .DirectUploadEnabled}}<button type="button" id="ss-token-tab" aria-pressed="false">Bearer Token</button>{{end}}
+      {{if .DirectUploadEnabled}}
+      <button class="btn-action presign-settings-trigger" id="presign-settings-btn" type="button" aria-pressed="false" aria-controls="presign-settings-dialog"><span>临时链接</span><b id="presign-settings-chip" aria-label="当前有效期">···</b></button>
+      {{end}}
+      <button type="button" id="ss-life-tab" aria-pressed="false">对象清理</button>
+      <button type="button" id="ss-general-tab" aria-pressed="false">账号与配置</button>
+    </div>
+    <section id="ss-cors" aria-label="桶 CORS 规则">
+      <label>实际存储桶<select id="ss-backend"></select></label>
+      <details id="ss-cf-auth"><summary>使用 Cloudflare 管理凭据</summary>
+        <label>当前桶的 Cloudflare API Token<input id="ss-cf-token" type="password" autocomplete="off"></label>
+        <p>桶凭据权限不足时填写，仅用于本次弹窗中的 R2 管理请求。</p>
+      </details>
+      <div class="ss-toolbar"><h3>跨域规则</h3><button type="button" id="ss-cors-read">重新读取</button><button type="button" id="ss-cors-new" disabled>新增规则</button></div>
+      <div id="ss-cors-list" class="ss-list"></div>
+      <form id="ss-cors-form" autocomplete="off" hidden>
+        <h3 id="ss-cors-heading"></h3>
+        <label>允许来源 <small>每行一个，包含 https:// 或 http://</small><textarea id="ss-origins" required rows="2" placeholder="https://*.example.com"></textarea></label>
+        <fieldset class="ss-checks" id="ss-methods"><legend>允许方法</legend>{{range corsMethods}}<label><input type="checkbox" value="{{.}}">{{.}}</label>{{end}}</fieldset>
+        <div class="ss-grid">
+          <label>允许的请求头<input id="ss-headers" placeholder="Content-Type, x-amz-meta-upload-id"></label>
+          <label>浏览器可读取的响应头<input id="ss-expose" placeholder="ETag"></label>
+          <label>预检缓存（秒）<input id="ss-age" type="number" min="0" max="2147483647" step="1"></label>
+          <label>规则 ID（可选）<input id="ss-rule-id" maxlength="255"></label>
+        </div>
+        <div class="ss-actions"><button type="button" class="btn-danger" id="ss-cors-delete">删除规则</button><button class="ss-save" type="submit">保存规则</button></div>
+      </form>
+    </section>
+    {{if .DirectUploadEnabled}}
+    <section id="ss-tokens" aria-label="Bearer Token 管理" hidden>
+      <div class="ss-toolbar"><h3>直传 API 凭据</h3><button type="button" id="ss-token-read">重新读取</button><button type="button" id="ss-token-new" disabled>新增 Token</button></div>
+      <div id="ss-token-list" class="ss-list"></div>
+      <form id="ss-token-form" autocomplete="off" hidden>
+        <h3 id="ss-token-heading"></h3>
+        <label>名称<input id="ss-name" maxlength="128" required></label>
+        <label for="ss-secret">密钥 <small id="ss-secret-hint"></small></label>
+        <div class="ss-secret"><input id="ss-secret" type="password" autocomplete="new-password" minlength="24" maxlength="1024"><button id="ss-generate" type="button">生成</button><button id="ss-copy" type="button">复制</button></div>
+        <fieldset class="ss-checks" id="ss-scopes"><legend>API 权限</legend>{{range tokenScopes}}<label><input type="checkbox" value="{{.}}">{{.}}</label>{{end}}</fieldset>
+        <fieldset class="ss-checks" id="ss-buckets"><legend>逻辑 Bucket（全部取消表示不限）</legend></fieldset>
+        <label>允许的对象前缀 <small>每行一个，留空表示不限</small><textarea id="ss-prefixes" rows="2" placeholder="results/video/"></textarea></label>
+        <div class="ss-actions"><button class="btn-danger" type="button" id="ss-token-delete">删除 Token</button><button class="ss-save" type="submit">保存 Token</button></div>
+      </form>
+    </section>
+    {{end}}
+{{if .DirectUploadEnabled}}
+<section id="presign-settings-dialog" class="presign-settings-dialog" hidden>
+  <form id="presign-settings-form" autocomplete="off">
+    <div class="presign-settings-head">
+      <div>
+        <span class="section-index">ACCESS WINDOW / DIRECT UPSTREAM</span>
+        <h2>临时访问链接</h2>
+        <p>控制新签发的上游 R2/S3 GET 与 HEAD 链接时效，保存后立即生效。</p>
+      </div>
+      <div class="presign-current" aria-live="polite">
+        <span>CURRENT</span>
+        <strong id="presign-current-hours">—</strong>
+        <small>HOURS</small>
+      </div>
+    </div>
+
+    <div class="presign-route" aria-label="临时链接的数据路径">
+      <div><span>01</span><b>调用方</b><small>请求签名</small></div>
+      <i aria-hidden="true"></i>
+      <div><span>02</span><b>S3 Center</b><small>授权与选路</small></div>
+      <i aria-hidden="true"></i>
+      <div><span>03</span><b>R2 / S3</b><small>直连传输</small></div>
+    </div>
+
+    <div class="presign-control-grid">
+      <label class="presign-hours-label" for="presign-hours">
+        <span>新链接有效期</span>
+        <div class="presign-hours-input">
+          <input id="presign-hours" name="access_url_expiration_hours" type="number" min="1" max="168" step="1" value="3" required inputmode="numeric">
+          <b>小时</b>
+        </div>
+      </label>
+      <div class="presign-policy-meta">
+        <div><span>产品默认</span><strong id="presign-default-hours">3 小时</strong></div>
+        <div><span>签名上限</span><strong id="presign-maximum-hours">168 小时</strong></div>
+        <div><span>当前来源</span><strong id="presign-source">读取中</strong></div>
+      </div>
+    </div>
+
+    <div class="presign-presets" aria-label="常用有效期">
+      <span>QUICK SET</span>
+      <button type="button" data-hours="1">1H</button>
+      <button type="button" data-hours="3">3H</button>
+      <button type="button" data-hours="6">6H</button>
+      <button type="button" data-hours="12">12H</button>
+      <button type="button" data-hours="24">24H</button>
+      <button type="button" data-hours="72">72H</button>
+      <button type="button" data-hours="168">7D</button>
+    </div>
+
+    <div class="presign-security-note">
+      <b>权限边界</b>
+      <span>链接持有者在过期前可直接访问上游对象，已签发链接不能提前撤销。此设置不会改变上传 PUT 或分片上传会话时效，也不会让文件流量经过 S3 Center。</span>
+    </div>
+    <div id="presign-settings-status" class="form-status presign-settings-status" role="status" aria-live="polite"></div>
+    <div class="dialog-actions presign-settings-actions">
+      <button id="presign-reset" type="button">恢复 3 小时</button>
+      <span></span>
+      <button id="presign-cancel" type="button">取消</button>
+      <button id="presign-save" type="submit" class="btn-primary">保存并立即生效</button>
+    </div>
+  </form>
+</section>
+{{end}}
+<section id="ss-life" hidden>  <!-- Retention policies -->
+  <section class="retention-section" id="retention-policies">
+    <div class="section-heading section-heading-actions">
+      <div>
+        <span class="section-index">06 · RETENTION AUTOMATION</span>
+        <h2>按创建时间自动清理</h2>
+        <p>为逻辑 Bucket 或目录设置小时级保留期，到期后删除索引及所有上游副本</p>
+      </div>
+      <div class="retention-cadence"><i></i><span>扫描周期</span><b>5 MIN</b></div>
+    </div>
+
+    <div class="retention-safety-grid">
+      <div><b>时间基准</b><span>以 S3 Center 索引中的对象创建时间为准，覆盖写入后重新计时</span></div>
+      <div><b>删除路径</b><span>直接调用对象所在 R2/S3；失败副本进入 Cleanup Queue 重试</span></div>
+      <div><b>边界保护</b><span>策略至少限定到一个逻辑 Bucket，不会扫描未纳入索引的对象</span></div>
+    </div>
+
+    {{if .LifecyclePolicyError}}<div class="retention-error" role="alert">{{.LifecyclePolicyError}}</div>{{end}}
+    {{if gt .StaticLifecycleRules 0}}<div class="retention-static-note">另有 {{.StaticLifecycleRules}} 条 config.yaml 静态规则生效；相同目录不能重复创建动态策略。</div>{{end}}
+
+    <div class="retention-layout">
+      <div class="retention-policy-list" aria-label="自动清理策略列表">
+        {{range .LifecyclePolicies}}
+        <article class="retention-policy{{if not .Enabled}} is-disabled{{end}}" data-policy-id="{{.ID}}">
+          <div class="retention-policy-rail" aria-hidden="true"><i></i><span></span></div>
+          <div class="retention-policy-main">
+            <div class="retention-policy-head">
+              <span class="retention-state">{{if .Enabled}}ACTIVE{{else}}PAUSED{{end}}</span>
+              <span class="retention-policy-id">POLICY / {{.ID}}</span>
+            </div>
+            <code>{{.Prefix}}</code>
+            <div class="retention-window"><b>{{.ExpirationHours}}</b><span>小时后清理</span></div>
+            <p>{{if .Enabled}}到期对象将在下一轮扫描中进入标准删除链路{{else}}策略已暂停，不会产生新的自动删除{{end}}</p>
+          </div>
+          <div class="retention-policy-actions">
+            <button type="button" class="btn-action lifecycle-toggle" data-id="{{.ID}}" data-prefix="{{.Prefix}}" data-hours="{{.ExpirationHours}}" data-enabled="{{.Enabled}}">{{if .Enabled}}暂停{{else}}恢复{{end}}</button>
+            <button type="button" class="lifecycle-remove" data-id="{{.ID}}" data-prefix="{{.Prefix}}">删除策略</button>
+          </div>
+        </article>
+        {{else}}
+        <div class="retention-empty">
+          <span>00</span>
+          <div><b>暂无自动清理策略</b><p>创建前不会自动删除任何存储文件。</p></div>
+        </div>
+        {{end}}
+      </div>
+
+      {{if .LifecyclePolicyEnabled}}
+      <form id="lifecycle-policy-form" class="retention-form">
+        <div class="retention-form-heading"><span>NEW POLICY</span><h3>设置保留窗口</h3><p>保存后立即启用；已经超过保留期的对象会在下一轮扫描处理。</p></div>
+        <label>逻辑 Bucket
+          <select id="lifecycle-bucket" name="bucket" required>{{range .Buckets}}<option value="{{.}}">{{.}}</option>{{end}}</select>
+        </label>
+        <label>目录前缀 <span>可留空，表示整个 Bucket</span>
+          <input id="lifecycle-directory" name="directory" type="text" maxlength="900" placeholder="例如 temp/render-cache">
+        </label>
+        <label>创建后保留小时数
+          <div class="retention-hours-input"><input id="lifecycle-hours" name="expiration_hours" type="number" min="1" max="87600" value="24" required><span>HOURS</span></div>
+        </label>
+        <label class="retention-ack"><input id="lifecycle-ack" type="checkbox" required><span>我理解启用后会永久删除到期的上游对象及其所有副本。</span></label>
+        <button id="lifecycle-submit" class="btn-danger" type="submit">创建并启用策略</button>
+        <div id="lifecycle-status" class="form-status" role="status" aria-live="polite"></div>
+      </form>
+      {{else}}
+      <div class="retention-form retention-unavailable"><b>策略存储不可用</b><p>当前数据库驱动未提供动态生命周期策略能力。</p></div>
+      {{end}}
+    </div>
+  </section></section>
+<section id="ss-general" hidden><h3>Cloudflare 账号</h3>
+      {{if .ManagedBackendsEnabled}}
+      <button id="account-add-btn" class="btn-upload"><span>{{if .CloudflareOAuthEnabled}}新增 CF 身份{{else}}接入 R2 账号{{end}}</span><b aria-hidden="true">＋</b></button>
+      {{end}}
+{{range .CloudflareAccounts}}
+<article class="ss-account"><strong>{{.Label}}</strong> <code>{{.AccountIDShort}}</code><div>          {{if .PauseEditable}}
+          <button type="button" class="cf-card-action cf-account-state{{if .Paused}} is-resume{{else}} is-pause{{end}}" data-account-id="{{.AccountID}}" data-account-label="{{.Label}}" data-paused="{{.Paused}}">{{if .Paused}}恢复写入{{else}}暂停写入{{end}}</button>
+          {{end}}
+          {{if and $.CloudflareOAuthEnabled .Managed}}
+          <button type="button" class="cf-card-action cf-oauth-reauthorize" data-account-id="{{.AccountID}}" data-account-label="{{.Label}}">登录 / 添加 Bucket</button>
+          {{end}}
+          {{if .ProxyEditable}}
+          <button type="button" class="cf-card-action cf-proxy-edit" data-account-id="{{.AccountID}}" data-account-label="{{.Label}}" data-current-proxy="{{.Proxy}}">设置 API 代理</button>
+          {{else}}
+          <span class="cf-card-static" title="该账号缺少可验证的 Cloudflare Account ID">缺少 Account ID</span>
+          {{end}}</div></article>
+{{end}}
+<details><summary>当前运行配置</summary>  <!-- Configuration -->
+  <section class="configuration-section">
+    <div class="section-heading">
+      <div>
+        <span class="section-index">07 · RUNTIME PROFILE</span>
+        <h2>运行配置</h2>
+        <p>当前生效的路由、冗余与数据保护策略</p>
+      </div>
+    </div>
+    <div class="config-grid">
+      <div class="config-card">
+        <div class="label">Virtual Buckets</div>
+        <div class="value">{{range $i, $b := .Buckets}}{{if $i}}, {{end}}{{$b}}{{end}}</div>
+      </div>
+      <div class="config-card">
+        <div class="label">Write Routing</div>
+        <div class="value">{{.Config.RoutingStrategy}}</div>
+      </div>
+      <div class="config-card">
+        <div class="label">Replication Factor</div>
+        <div class="value">{{.Config.ReplicationFactor}}</div>
+      </div>
+      <div class="config-card">
+        <div class="label">Rebalancer</div>
+        <div class="value">
+          {{if .Config.RebalanceEnabled}}enabled ({{.Config.RebalanceStrategy}})
+          {{else}}disabled
+          {{end}}
+        </div>
+      </div>
+      <div class="config-card">
+        <div class="label">Rate Limiting</div>
+        <div class="value">
+          {{if .Config.RateLimitEnabled}}enabled
+          {{else}}disabled
+          {{end}}
+        </div>
+      </div>
+      <div class="config-card">
+        <div class="label">Encryption</div>
+        <div class="value">
+          {{if .Config.EncryptionEnabled}}enabled
+          {{else}}disabled
+          {{end}}
+        </div>
+      </div>
+      <div class="config-card">
+        <div class="label">Integrity</div>
+        <div class="value">
+          {{if .Config.IntegrityEnabled}}enabled
+            {{if .Config.IntegrityVerifyOnRead}} (verify on read){{end}}
+            {{if .Config.IntegrityScrubberInterval}}<br><span class="meta">scrubber: {{.Config.IntegrityScrubberInterval}}</span>{{end}}
+          {{else}}disabled
+          {{end}}
+        </div>
+      </div>
+      {{if .Config.IntegrityEnabled}}
+      <div class="config-card" title="Total hash comparison operations performed by the scrubber. Objects are sampled randomly with replacement on each run, so this counts operations, not distinct objects.">
+        <div class="label">Integrity Checks</div>
+        <div class="value">{{printf "%.0f" .Integrity.ChecksTotal}}</div>
+      </div>
+      <div class="config-card" title="Hash mismatches detected. errors / checks is a valid corruption rate regardless of object overlap.">
+        <div class="label">Integrity Errors</div>
+        <div class="value{{if gt .Integrity.ErrorsTotal 0.0}} orphan-value{{end}}">{{printf "%.0f" .Integrity.ErrorsTotal}}</div>
+      </div>
+      {{end}}
+    </div>
+  </section></details></section>
+  </fieldset>
+  <p id="ss-status" class="form-status" role="status" aria-live="polite"></p>
+</dialog>
+{{end}}

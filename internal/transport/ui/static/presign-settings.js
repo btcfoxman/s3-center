@@ -104,10 +104,9 @@
     }
   }
 
-  openButton.addEventListener('click', function () {
+  dialog.addEventListener('settings-open', function () {
     setBusy(true);
     setStatus('checking', '正在读取当前策略…');
-    dialog.showModal();
     loadSettings(true).then(function () {
       setStatus('', '');
       setBusy(false);
@@ -119,7 +118,7 @@
     });
   });
 
-  cancelButton.addEventListener('click', function () { dialog.close(); });
+  cancelButton.addEventListener('click', function () { document.getElementById('storage-settings').close(); });
 
   form.addEventListener('submit', function (event) {
     event.preventDefault();
@@ -138,10 +137,6 @@
     });
   });
   input.addEventListener('input', function () { markPreset(Number(input.value)); });
-
-  dialog.addEventListener('click', function (event) {
-    if (event.target === dialog && !requestInFlight) dialog.close();
-  });
 
   loadSettings(false).catch(function () {
     chip.textContent = '设置';
