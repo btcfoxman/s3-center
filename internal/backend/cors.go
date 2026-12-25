@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -124,7 +125,24 @@ func (b *S3Backend) cloudflareCORS(ctx context.Context, token, method string, ru
 		return nil, ErrCORSAccess
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return nil, fmt.Errorf("Cloudflare CORS 请求失败（HTTP %d）", res.StatusCode)
+		var failure struct {
+			Success *bool
+			Errors  []struct {
+				Code int
+			}
+		}
+		if json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&failure) == nil && failure.Success != nil && !*failure.Success && len(failure.Errors) > 0 {
+			first := failure.Errors[0]
+			// R2 uses 10059 for NoSuchCORSConfiguration and 10006 for NoSuchBucket.
+			if method == http.MethodGet && res.StatusCode == http.StatusNotFound && len(failure.Errors) == 1 && first.Code == 10059 {
+				return []types.CORSRule{}, nil
+			}
+			return nil, fmt.Errorf("Cloudflare CORS %s 请求失败（HTTP %d，Cloudflare 错误码 %d）", method, res.StatusCode, first.Code)
+		}
+		return nil, fmt.Errorf("Cloudflare CORS %s 请求失败（HTTP %d）", method, res.StatusCode)
+	}
+	if method == http.MethodPut && res.StatusCode == http.StatusNoContent {
+		return nil, nil
 	}
 	var data struct {
 		Success bool         `json:"success"`

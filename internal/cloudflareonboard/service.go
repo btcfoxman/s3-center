@@ -514,6 +514,10 @@ func (s *Service) Complete(ctx context.Context, request CompleteRequest) (backen
 	}
 	item.Status = "provisioning"
 	item.LastError = ""
+	// Once accepted, finish this submission even if the browser loses its
+	// connection. The original session expiry still bounds the operation.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), item.ExpiresAt.Sub(s.now()))
+	defer cancel()
 	s.mu.Unlock()
 
 	backendName := strings.TrimSpace(request.BackendName)

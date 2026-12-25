@@ -9,7 +9,11 @@
   function fetchJSON(url, options) {
     return fetch(url, options).then(function (response) {
       return response.json().catch(function () { return {}; }).then(function (body) {
-        if (!response.ok) throw new Error(body.error || ('HTTP ' + response.status));
+        if (!response.ok) {
+          const error = new Error(body.error || ('HTTP ' + response.status));
+          error.status = response.status;
+          throw error;
+        }
         return body;
       });
     });
@@ -152,22 +156,24 @@
   if (oauthCompleteForm) {
     oauthCompleteForm.addEventListener('submit', function (event) {
       event.preventDefault();
+      const sessionID = oauthSessionID;
+      if (!sessionID || oauthCompleteButton.disabled) return;
       oauthCompleteButton.disabled = true;
-      setStatus(oauthStatus, 'checking', '正在创建 Bucket 级 R2 Token，并等待 Cloudflare IAM 生效后验证连接（通常数秒，最长约 1 分钟）…');
+      oauthAccount.disabled = true;
+      oauthBucket.disabled = true;
+      setStatus(oauthStatus, 'checking', '正在同步共享 CORS 规则并验证连接。首次接入还会创建桶级凭据，请稍候…');
       postJSON('api/cloudflare-onboarding/complete', {
-        session_id: oauthSessionID, account_id: oauthAccount.value, bucket: oauthBucket.value,
+        session_id: sessionID, account_id: oauthAccount.value, bucket: oauthBucket.value,
         backend_name: document.getElementById('oauth-backend-name').value,
         warning_percent: Number(oauthWarning.value)
       }).then(function (body) {
-        const message = body.warning
-          ? 'Bucket 已接入，但临时引导 Token 自动撤销失败，请立即在 Cloudflare 中手动撤销。'
-          : '账号已同步，所选 Bucket 已接入，临时引导 Token 已撤销。正在刷新…';
-        setStatus(oauthStatus, body.warning ? 'error' : 'success', message);
-        window.clearTimeout(pollTimer);
-        setTimeout(function () { location.reload(); }, body.warning ? 5000 : 850);
+        if (sessionID !== oauthSessionID) return;
+        if (body.ok !== true) throw new Error('接入结果尚未确认。');
+        showCompleted(body.warning);
       }).catch(function (error) {
-        setStatus(oauthStatus, 'error', error.message);
-        oauthCompleteButton.disabled = false;
+        if (sessionID !== oauthSessionID) return;
+        setStatus(oauthStatus, 'checking', '正在核对本次接入结果…');
+        pollOAuth(true, error.status ? error.message : '');
       });
     });
   }
@@ -202,6 +208,8 @@
     oauthStartButton.textContent = '创建隔离登录';
     oauthSessionBox.hidden = true;
     oauthCompleteForm.hidden = true;
+    oauthAccount.disabled = false;
+    oauthBucket.disabled = false;
     oauthLaunchButton.disabled = false;
     oauthProfileID.textContent = '';
     setStatus(oauthStatus, '', '');
@@ -212,12 +220,48 @@
     if (oauthSessionID) pollTimer = window.setTimeout(pollOAuth, delay);
   }
 
-  function pollOAuth() {
-    fetchJSON('api/cloudflare-onboarding/status?id=' + encodeURIComponent(oauthSessionID), {cache: 'no-store'})
+  function showCompleted(warning) {
+    const message = warning
+      ? 'Bucket 已接入，但临时引导 Token 自动撤销失败，请在 Cloudflare 中手动撤销。'
+      : '账号已同步，所选 Bucket 已接入，临时引导 Token 已撤销。正在刷新…';
+    setStatus(oauthStatus, warning ? 'error' : 'success', message);
+    window.clearTimeout(pollTimer);
+    pollTimer = window.setTimeout(function () { location.reload(); }, warning ? 5000 : 850);
+  }
+
+  function pollOAuth(recovering, submitError, retries = 0) {
+    const sessionID = oauthSessionID;
+    fetchJSON('api/cloudflare-onboarding/status?id=' + encodeURIComponent(sessionID), {cache: 'no-store'})
       .then(function (body) {
+        if (sessionID !== oauthSessionID) return;
+        if (!body.session) throw new Error('请刷新管理页并确认登录状态。');
+        if (body.session.status === 'complete') return showCompleted(body.session.error);
+        if (recovering && body.session.status === 'authorized') {
+          oauthAccount.disabled = false;
+          oauthBucket.disabled = false;
+          oauthCompleteButton.disabled = false;
+          setStatus(oauthStatus, 'error', body.session.error || submitError || '服务端尚未完成接入，可以重试。');
+          return;
+        }
+        if (recovering && body.session.status === 'provisioning') {
+          setStatus(oauthStatus, 'checking', '服务端正在处理本次接入，正在等待确认…');
+          pollTimer = window.setTimeout(() => pollOAuth(true, submitError), 1400);
+          return;
+        }
         updateOAuthState(body.session);
         if (!['authorized', 'complete', 'error'].includes(body.session.status)) schedulePoll(1400);
-      }).catch(function (error) { setStatus(oauthStatus, 'error', error.message); });
+      }).catch(function (error) {
+        if (sessionID !== oauthSessionID) return;
+        if (recovering && error instanceof TypeError && retries < 4) {
+          setStatus(oauthStatus, 'checking', '网络中断，正在重新查询接入结果…');
+          pollTimer = window.setTimeout(() => pollOAuth(true, submitError, retries + 1), 2000);
+          return;
+        }
+        const message = error.status === 410 ? '登录通道已过期，请重新创建隔离登录。'
+          : recovering && error instanceof TypeError ? '暂时无法确认结果。网络恢复后请刷新管理页，查看该桶的同步状态。'
+          : error.message;
+        setStatus(oauthStatus, 'error', message);
+      });
   }
 
   function updateOAuthState(session) {

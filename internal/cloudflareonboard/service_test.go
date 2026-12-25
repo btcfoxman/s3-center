@@ -74,7 +74,10 @@ func TestReauthorizeExistingBucketDoesNotMintAnotherCredential(t *testing.T) {
 	backends := &fakeBackends{alreadyConnected: &backendmanage.View{Name: "original", Bucket: "media-assets"}}
 	svc := newTestService(t, fixture, backends, func(string) *http.Client { return fixture.server.Client() })
 	started, _ := startAndAuthorizeConnector(t, svc)
-	view, err := svc.Complete(t.Context(), CompleteRequest{SessionID: started.Session.ID, AccountID: testAccountID, Bucket: "media-assets"})
+	// The operator submitted an authorized session, but lost the browser connection.
+	browserCtx, disconnect := context.WithCancel(t.Context())
+	disconnect()
+	view, err := svc.Complete(browserCtx, CompleteRequest{SessionID: started.Session.ID, AccountID: testAccountID, Bucket: "media-assets"})
 	if err != nil || view.Name != "original" || backends.createCalls != 0 {
 		t.Fatal("existing bucket reauthorization failed", err)
 	}
