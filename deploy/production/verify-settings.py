@@ -90,6 +90,19 @@ def main():
     print(f"Shared CORS rules: {len(policy['rules'])}")
     for target in policy["targets"]:
         print(f"Shared CORS bucket {target['bucket']}: {target['state']}")
+    # During a follow-up audit verify the browser data path again, including
+    # buckets whose owner has since completed the account authorization.
+    if not globals().get("SEED_RULE_B64"):
+        for rule in policy["rules"]:
+            if set(rule["AllowedMethods"]) != {"GET", "HEAD"} or rule.get("AllowedHeaders") != ["Range"]:
+                continue
+            if any("*" in origin for origin in rule["AllowedOrigins"]):
+                continue
+            for target in targets:
+                status, _, data = request("POST", "/ui/api/bucket-cors", json.dumps(dict(
+                    backend=target["name"], action="check_browser_read", rule=rule)), auth)
+                passed = status == 200 and json.loads(data).get("verified") is True
+                print(f"Browser read check {target['bucket']}: {passed}")
 
 
 if __name__ == "__main__":
