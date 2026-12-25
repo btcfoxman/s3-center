@@ -102,11 +102,15 @@ jobs:
         run: |
           set -euo pipefail
           repo="$IMAGE_REGISTRY/$IMAGE_NAMESPACE/$IMAGE_NAME"
-          docker pull "$repo@$DIGEST"
-          docker tag "$repo@$DIGEST" "$repo:$IMAGE_TAG"
-          docker save "$repo:$IMAGE_TAG" | gzip -1 > "$RUNNER_TEMP/image.tar.gz"
+          descriptor=$(docker buildx imagetools inspect "$repo@$DIGEST" --raw)
+          manifest=$(jq -er --arg index "$DIGEST" 'if has("manifests") then [.manifests[] | select(.platform.os=="linux" and .platform.architecture=="amd64") | .digest] | if length==1 then .[0] else error("ambiguous amd64 manifest") end else $index end' <<<"$descriptor")
+          config_digest=$(docker buildx imagetools inspect "$repo@$manifest" --raw | jq -er '.config.digest')
+          docker pull --platform linux/amd64 "$repo@$manifest"
+          docker tag "$repo@$manifest" "$repo:$IMAGE_TAG"
+          docker save --platform linux/amd64 "$repo:$IMAGE_TAG" | gzip -1 > "$RUNNER_TEMP/image.tar.gz"
           echo "sha=$(sha256sum "$RUNNER_TEMP/image.tar.gz" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-          echo "id=$(docker image inspect --format '{{.Id}}' "$repo@$DIGEST")" >> "$GITHUB_OUTPUT"
+          echo "config=$config_digest" >> "$GITHUB_OUTPUT"
+          echo "manifest=$manifest" >> "$GITHUB_OUTPUT"
 
       - name: Publish verified deployment archive
         if: inputs.upgrade_image_only
@@ -124,7 +128,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT: ${{ steps.artifact.outputs.artifact-id }}
           ARCHIVE_SHA: ${{ steps.archive.outputs.sha }}
-          IMAGE_ID: ${{ steps.archive.outputs.id }}
+          CONFIG_DIGEST: ${{ steps.archive.outputs.config }}
+          MANIFEST_DIGEST: ${{ steps.archive.outputs.manifest }}
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
@@ -144,7 +149,7 @@ jobs:
           )
           { printf 'artifact_url=%q\n' "$signed_url"; cat deploy/production/upgrade-image.sh; } |
             ssh -i ~/.ssh/deploy_key -p "${DEPLOY_PORT:-22}" "$DEPLOY_USER@$DEPLOY_HOST" \
-              "bash -s -- '$DEPLOY_PATH' '$DEPLOY_SERVICE' '$IMAGE_TAG' '$ARCHIVE_SHA' '$IMAGE_ID'"
+              "bash -s -- '$DEPLOY_PATH' '$DEPLOY_SERVICE' '$IMAGE_TAG' '$ARCHIVE_SHA' '$CONFIG_DIGEST' '$MANIFEST_DIGEST'"
 
       - name: Verify deployed settings through the authenticated dashboard
         if: inputs.upgrade_image_only

@@ -4,9 +4,9 @@
 set -euo pipefail
 umask 077
 cd "$1"
-service="$2" image_tag="$3" expected_sha="$4" expected_id="$5"
+service="$2" image_tag="$3" expected_sha="$4" config_digest="$5" manifest_digest="$6"
 [[ "$artifact_url" == https://* ]]
-[[ "$image_tag" =~ ^sha-[a-f0-9]{40}$ && "$expected_sha" =~ ^[a-f0-9]{64}$ && "$expected_id" =~ ^sha256:[a-f0-9]{64}$ ]]
+[[ "$image_tag" =~ ^sha-[a-f0-9]{40}$ && "$expected_sha" =~ ^[a-f0-9]{64}$ && "$config_digest" =~ ^sha256:[a-f0-9]{64}$ && "$manifest_digest" =~ ^sha256:[a-f0-9]{64}$ ]]
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 # curl reads the signed URL from the restricted file, not its argument list.
@@ -69,7 +69,12 @@ service_ref() {
   compose "$1" config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"][sys.argv[1]]["image"])' "$service"
 }
 reference=$(service_ref "$tmp/next")
-test "$(docker image inspect --format '{{.Id}}' "$reference")" = "$expected_id"
+# Legacy image stores identify a local image by its config digest. New
+# containerd stores may identify it by the selected platform manifest.
+local_id=$(docker image inspect --format '{{.Id}}' "$reference")
+if [[ "$local_id" != "$config_digest" && "$local_id" != "$manifest_digest" ]]; then
+  echo "Unexpected local image identity: $local_id"; exit 1
+fi
 echo 'Application image identity verified'
 ready() {
   for _ in $(seq 1 30); do
@@ -85,7 +90,7 @@ previous_ref=$(service_ref "$tmp/previous")
 test "$(docker image inspect --format '{{.Id}}' "$previous_ref")" = "$previous_id"
 echo 'Rollback image identity verified'
 if compose "$tmp/next" up -d --no-deps --no-build --pull never "$service" && ready &&
-   test "$(docker inspect --format '{{.Image}}' "$(compose "$tmp/next" ps -q "$service")")" = "$expected_id"; then
+   test "$(docker inspect --format '{{.Image}}' "$(compose "$tmp/next" ps -q "$service")")" = "$local_id"; then
   cp .image.env .image.env.previous
   next_env=$(mktemp .image.env.XXXXXX)
   cp "$tmp/next" "$next_env"
