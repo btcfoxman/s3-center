@@ -36,8 +36,9 @@ def main():
     auth = {"Cookie": "; ".join(f"{k}={v.value}" for k, v in jar.items()),
             "X-CSRF-Token": jar["s3orch_csrf"].value, "Content-Type": "application/json"}
     status, _, html = request("GET", "/ui/", headers=auth)
-    if status != 200 or b'id="storage-settings-btn"' not in html:
-        raise SystemExit("Settings entry is missing")
+    elements = ("storage-settings-btn", "ss-cors-source", "ss-life-heading", "ss-general-heading")
+    if status != 200 or any(f'id="{name}"'.encode() not in html for name in elements):
+        raise SystemExit("Settings entry or panels are missing")
     status, _, data = request("GET", "/ui/api/token-settings", headers=auth)
     if status != 200 or "tokens" not in json.loads(data):
         raise SystemExit(f"Token settings unavailable (HTTP {status})")
@@ -51,15 +52,17 @@ def main():
     primary = next((t for t in targets if t["name"] == "r2-primary"), targets[0])
     status, _, data = request("POST", "/ui/api/bucket-cors",
                               json.dumps({"action": "read", "backend": primary["name"]}), auth)
-    if status == 403:
-        print("Bucket discovery verified. Primary bucket requires a Cloudflare management token.")
-    elif status == 200:
-        rules = json.loads(data)["rules"]
-        upload = any(any(origin.startswith("https://*.") for origin in r["AllowedOrigins"]) and "PUT" in r["AllowedMethods"]
-                     and "etag" in [s.lower() for s in (r.get("ExposeHeaders") or [])] for r in rules)
-        print(f"Verified live primary CORS: rules={len(rules)}, wildcard upload with ETag={upload}")
-    else:
-        raise SystemExit(f"Live primary CORS read failed (HTTP {status})")
+    if status != 200:
+        raise SystemExit(f"Primary CORS read failed (HTTP {status})")
+    state = json.loads(data)
+    if state.get("source") not in ("live", "snapshot") or not state.get("observed_at"):
+        raise SystemExit("Primary bucket has no verified CORS view")
+    rules = state["rules"]
+    if state["source"] == "snapshot" and state.get("revision"):
+        raise SystemExit("Read-only CORS view exposed an edit revision")
+    upload = any(any(origin.startswith("https://*.") for origin in r["AllowedOrigins"]) and "PUT" in r["AllowedMethods"]
+                 and "etag" in [s.lower() for s in (r.get("ExposeHeaders") or [])] for r in rules)
+    print(f"Primary CORS verified: source={state['source']}, rules={len(rules)}, wildcard PUT with ETag={upload}")
 
 
 if __name__ == "__main__":

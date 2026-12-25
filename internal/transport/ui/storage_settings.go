@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/afreidah/s3-orchestrator/internal/backend"
 	"github.com/afreidah/s3-orchestrator/internal/directupload"
@@ -107,11 +108,71 @@ type corsChange struct {
 	CloudflareToken string         `json:"cloudflare_token"`
 }
 type corsSnapshot struct {
-	Rules    []types.CORSRule `json:"rules"`
-	Revision string           `json:"revision"`
+	Rules      []types.CORSRule `json:"rules"`
+	Revision   string           `json:"revision,omitempty"`
+	Source     string           `json:"source"`
+	ObservedAt string           `json:"observed_at,omitempty"`
+}
+
+// CORSCache stores the last observed policy for a physical endpoint and bucket.
+type CORSCache interface {
+	GetRuntimeSetting(context.Context, string) (string, bool, error)
+	CompareAndSwapRuntimeSetting(context.Context, string, string, string) (bool, error)
+}
+
+func corsCacheKey(target bucketCORS) string {
+	return fmt.Sprintf("bucket_cors.%x", sha256.Sum256([]byte(target.CORSIdentity())))
+}
+
+func cachedCORS(raw string) (corsSnapshot, error) {
+	var saved corsSnapshot
+	if err := json.Unmarshal([]byte(raw), &saved); err != nil {
+		return corsSnapshot{}, err
+	}
+	if _, err := time.Parse(time.RFC3339Nano, saved.ObservedAt); err != nil || saved.Rules == nil {
+		return corsSnapshot{}, errors.New("invalid CORS snapshot")
+	}
+	saved.Source, saved.Revision = "snapshot", ""
+	return saved, nil
+}
+
+func (h *Handler) rememberCORS(ctx context.Context, target bucketCORS, state corsSnapshot) {
+	if h.corsCache == nil {
+		return
+	}
+	key := corsCacheKey(target)
+	state.Source, state.Revision = "snapshot", ""
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return
+	}
+	for attempt := 0; attempt < 3; attempt++ {
+		prior, found, err := h.corsCache.GetRuntimeSetting(ctx, key)
+		if err != nil {
+			break
+		}
+		if found {
+			if previous, err := cachedCORS(prior); err == nil {
+				before, _ := time.Parse(time.RFC3339Nano, previous.ObservedAt)
+				now, _ := time.Parse(time.RFC3339Nano, state.ObservedAt)
+				if !before.Before(now) {
+					return
+				}
+			}
+		}
+		written, err := h.corsCache.CompareAndSwapRuntimeSetting(ctx, key, prior, string(raw))
+		if err != nil {
+			break
+		}
+		if written {
+			return
+		}
+	}
+	slog.WarnContext(ctx, "Could not persist bucket CORS snapshot", "bucket", target.CORSBucket())
 }
 
 func readCORS(ctx context.Context, target bucketCORS, token string) (corsSnapshot, error) {
+	observed := time.Now().UTC().Format(time.RFC3339Nano)
 	rules, err := target.ReadCORS(ctx, token)
 	if err != nil {
 		return corsSnapshot{}, err
@@ -123,7 +184,7 @@ func readCORS(ctx context.Context, target bucketCORS, token string) (corsSnapsho
 	if err != nil {
 		return corsSnapshot{}, err
 	}
-	return corsSnapshot{rules, fmt.Sprintf("%x", sha256.Sum256(data))}, nil
+	return corsSnapshot{Rules: rules, Revision: fmt.Sprintf("%x", sha256.Sum256(data)), Source: "live", ObservedAt: observed}, nil
 }
 
 var errCORSConflict = errors.New("规则已变更或正在编辑，请重新读取后再保存")
@@ -156,10 +217,26 @@ func (h *Handler) handleBucketCORS(w http.ResponseWriter, r *http.Request) {
 	change.CloudflareToken = strings.TrimSpace(change.CloudflareToken)
 	if change.Action == "read" {
 		snapshot, err := readCORS(r.Context(), target, change.CloudflareToken)
+		if errors.Is(err, backend.ErrCORSAccess) && change.CloudflareToken == "" {
+			snapshot = corsSnapshot{Source: "authorization_required", Rules: []types.CORSRule{}}
+			if h.corsCache != nil {
+				raw, found, cacheErr := h.corsCache.GetRuntimeSetting(r.Context(), corsCacheKey(target))
+				if found && cacheErr == nil {
+					snapshot, cacheErr = cachedCORS(raw)
+				}
+				if cacheErr != nil {
+					httputil.WriteJSONError(w, 503, "最近同步的规则暂时无法读取，请重试或使用管理凭据连接")
+					return
+				}
+			}
+			httputil.WriteJSON(w, 200, snapshot)
+			return
+		}
 		if err != nil {
 			writeCORSError(w, err)
 			return
 		}
+		h.rememberCORS(r.Context(), target, snapshot)
 		httputil.WriteJSON(w, 200, snapshot)
 		return
 	}
@@ -178,6 +255,7 @@ func (h *Handler) handleBucketCORS(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteJSONError(w, 503, "桶设置存储不可用")
 		return
 	}
+	var written corsSnapshot
 	locked, err := h.corsLock.WithAdvisoryLock(r.Context(), core.LockBucketCORS, func(ctx context.Context) error {
 		snapshot, err := readCORS(ctx, target, change.CloudflareToken)
 		if err != nil {
@@ -200,7 +278,11 @@ func (h *Handler) handleBucketCORS(w http.ResponseWriter, r *http.Request) {
 				rules[i] = change.Rule
 			}
 		}
-		return target.WriteCORS(ctx, change.CloudflareToken, rules)
+		if err := target.WriteCORS(ctx, change.CloudflareToken, rules); err != nil {
+			return err
+		}
+		written = corsSnapshot{Rules: rules, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+		return nil
 	})
 	if err != nil {
 		writeCORSError(w, err)
@@ -210,6 +292,7 @@ func (h *Handler) handleBucketCORS(w http.ResponseWriter, r *http.Request) {
 		writeCORSError(w, errCORSConflict)
 		return
 	}
+	h.rememberCORS(r.Context(), target, written)
 	audit.Log(r.Context(), "bucket.cors.changed", slog.String("backend", change.Backend), slog.String("action", change.Action))
 	w.WriteHeader(http.StatusNoContent)
 }

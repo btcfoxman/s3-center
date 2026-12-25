@@ -167,7 +167,7 @@ func TestDashboardRendersLifecyclePolicyControls(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("dashboard status=%d", w.Code)
 	}
-	for _, marker := range []string{"RETENTION AUTOMATION", "test-bucket/cache/", "48", "lifecycle-policy-form", "static/lifecycle.js"} {
+	for _, marker := range []string{"对象保留策略", "test-bucket/cache/", "48", "lifecycle-policy-form", "static/lifecycle.js"} {
 		if !bytes.Contains(w.Body.Bytes(), []byte(marker)) {
 			t.Errorf("dashboard missing %q", marker)
 		}

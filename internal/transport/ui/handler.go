@@ -110,6 +110,7 @@ type Deps struct {
 	TokenRegistry        *directupload.TokenRegistry
 	CORSFleet            CORSFleet
 	CORSLock             core.AdvisoryLocker
+	CORSCache            CORSCache
 }
 
 // Handler serves the web UI dashboard.
@@ -135,6 +136,7 @@ type Handler struct {
 	tokens               *directupload.TokenRegistry
 	corsFleet            CORSFleet
 	corsLock             core.AdvisoryLocker
+	corsCache            CORSCache
 	prefix               string
 	adminKey             string
 	adminSecret          string
@@ -177,6 +179,7 @@ func New(d *Deps) *Handler {
 		tokens:               d.TokenRegistry,
 		corsFleet:            d.CORSFleet,
 		corsLock:             d.CORSLock,
+		corsCache:            d.CORSCache,
 		adminKey:             d.Cfg.UI.AdminKey,
 		adminSecret:          d.Cfg.UI.AdminSecret,
 		sessionKey:           deriveSessionKey(&d.Cfg.UI),

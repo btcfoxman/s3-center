@@ -40,7 +40,6 @@
     if (res.status === 204) return;
     const body = await res.json().catch(() => ({}));
     if (!res.ok) {
-      if (res.status === 403 && path === 'bucket-cors') el('ss-cf-auth').open = true;
       throw new Error(body.error || '请求失败（HTTP ' + res.status + '）');
     }
     return body;
@@ -70,7 +69,10 @@
     const rule = isNew ? {AllowedMethods:['PUT'], AllowedHeaders:['Content-Type','x-amz-meta-upload-id'], ExposeHeaders:['ETag'], MaxAgeSeconds:600} : cors.rules[index];
     if (isNew) clearSelection('ss-cors-list');
     el('ss-cors-form').hidden = false;
-    el('ss-cors-heading').textContent = isNew ? '新增规则' : '编辑规则';
+    const editable = cors.source === 'live';
+    el('ss-cors-heading').textContent = editable ? (isNew ? '新增规则' : '编辑规则') : '规则详情';
+    for (const field of el('ss-cors-form').querySelectorAll('input,textarea')) field.disabled = !editable;
+    el('ss-cors-actions').hidden = !editable;
     el('ss-cors-delete').hidden = isNew;
     el('ss-origins').value = (rule.AllowedOrigins || []).join('\n');
     check('ss-methods', rule.AllowedMethods);
@@ -78,7 +80,7 @@
     el('ss-expose').value = (rule.ExposeHeaders || []).join(', ');
     el('ss-age').value = rule.MaxAgeSeconds ?? '';
     el('ss-rule-id').value = rule.ID ?? '';
-    el('ss-origins').focus();
+    if (editable) el('ss-origins').focus();
   }
   function corsRequest(action, extra = {}) {
     return request('bucket-cors', {backend:bucket.value, cloudflare_token:el('ss-cf-token').value, action, ...extra});
@@ -89,13 +91,20 @@
     el('ss-cors-new').disabled = true;
     const list = el('ss-cors-list');
     list.replaceChildren();
+    el('ss-cors-source').textContent = '';
     if (!bucket.value) return '没有可管理的实际存储桶。';
     cors = await corsRequest('read');
+    const editable = cors.source === 'live';
+    const observed = cors.observed_at && new Date(cors.observed_at).toLocaleString();
+    el('ss-cors-source').textContent = editable ? '已从存储桶读取实时规则。'
+      : observed ? '只读 · 最近同步于 ' + observed + '。连接管理凭据可刷新并编辑。'
+      : '连接管理凭据后，可查看和编辑这个桶的跨域规则。';
+    el('ss-cors-list').hidden = cors.source === 'authorization_required';
     cors.rules.forEach((rule,index) => {
       const detail = [(rule.AllowedMethods || []).join(' / '), (rule.ExposeHeaders || []).join(', ')].filter(Boolean).join(' · ');
       row(list, rule.AllowedOrigins.join(', '), detail, () => fillRule(index));
     });
-    el('ss-cors-new').disabled = false;
+    el('ss-cors-new').disabled = !editable;
     if (!cors.rules.length) list.textContent = '当前桶还没有 CORS 规则。';
   }
   async function openCORS() {
@@ -140,6 +149,10 @@
     run(readRules);
   };
   el('ss-cors-read').onclick = () => run(readRules);
+  el('ss-cf-connect').onclick = () => {
+    if (!el('ss-cf-token').value.trim()) { el('ss-cf-token').focus(); return; }
+    run(readRules);
+  };
   el('ss-cors-new').onclick = () => fillRule(null);
   async function saveRule(action, rule) {
     await corsRequest(action, {revision:cors.revision, index:ruleIndex, rule});
@@ -149,6 +162,7 @@
   }
   el('ss-cors-form').onsubmit = event => {
     event.preventDefault();
+    if (cors?.source !== 'live') return;
     const rule = {
       AllowedOrigins:lines(el('ss-origins').value), AllowedMethods:values('ss-methods'),
       AllowedHeaders:headers(el('ss-headers').value), ExposeHeaders:headers(el('ss-expose').value),

@@ -196,6 +196,7 @@ func ProvideUIHandler(i do.Injector) (*ui.Handler, error) {
 		lifecyclePolicies = store
 	}
 
+	corsCache, _ := stores.(ui.CORSCache)
 	return ui.New(&ui.Deps{
 		Dashboard:            aggregator,
 		Sync:                 reconciler,
@@ -216,6 +217,7 @@ func ProvideUIHandler(i do.Injector) (*ui.Handler, error) {
 		TokenRegistry:        tokens,
 		CORSFleet:            runtime,
 		CORSLock:             stores,
+		CORSCache:            corsCache,
 	}), nil
 }
 
