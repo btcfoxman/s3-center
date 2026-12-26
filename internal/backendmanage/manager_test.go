@@ -515,3 +515,55 @@ func proxyTestRuntime(order []string, backends map[string]backend.ObjectBackend)
 		Backends: backends, Order: order, Usage: tracker, MaxObjectSizes: make(map[string]int64),
 	})
 }
+
+type nativeOSSTestClient struct {
+	proxyTestBackend
+	err error
+}
+
+func (c *nativeOSSTestClient) VerifyNativeOSS(context.Context, string) error { return c.err }
+
+func TestUseNativeOSS(t *testing.T) {
+	ctx := t.Context()
+	const domain = "https://assets.example.org"
+	const origin = "https://web.example.org"
+	d, err := buildDefinition(&CreateRequest{Provider: config.OSS, Name: "oss-test", Bucket: "test-images", AccountID: "12345678", Region: "cn-hangzhou", CustomDomain: domain, ProxyURL: "http://proxy.example.com:8080", AccessKeyID: "test", SecretAccessKey: "fixture"}, 1024, 80)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Paused = true
+	d.Connection = &Connection{IdentityID: "id", ProfileID: "profile", AuthMode: "cloud_connector"}
+	name := d.Backend.Name
+	old := &proxyTestBackend{}
+	runtime := proxyTestRuntime([]string{name}, map[string]backend.ObjectBackend{name: old})
+	store := &proxyTestStore{payloads: map[string][]byte{}}
+	candidate := &nativeOSSTestClient{err: errors.New("PublicEndpointForbidden")}
+	m, err := New(ManagerDeps{Config: managedTestConfig(), Runtime: runtime, Store: store, Definitions: []Definition{*d},
+		BackendFactory: func(_ context.Context, cfg *config.BackendConfig) (BucketBackend, error) {
+			if cfg.CustomDomain != "" || cfg.ProxyURL != d.Backend.ProxyURL {
+				t.Fatal("unexpected connection")
+			}
+			return candidate, nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = m.UseNativeOSS(ctx, name, domain, origin); !errors.Is(err, candidate.err) || store.writes != 0 {
+		t.Fatal("failed verification changed definition", err)
+	}
+	if active, _ := runtime.GetBackend(name); active != old {
+		t.Fatal("unexpected route change")
+	}
+	candidate.err = nil
+	if err = m.UseNativeOSS(ctx, name, domain, origin); err != nil {
+		t.Fatal(err)
+	}
+	active, _ := runtime.GetBackend(name)
+	saved, err := m.cipher.open(name, store.payloads[name])
+	if err != nil || active != candidate || saved.Backend.CustomDomain != "" || saved.Backend.SecretAccessKey != d.Backend.SecretAccessKey || !saved.Paused || saved.Connection.ProfileID != "profile" || m.List()[0].CustomDomain != "" {
+		t.Fatal("switch did not preserve backend state", err)
+	}
+	if err = m.UseNativeOSS(ctx, name, domain, origin); err == nil || store.writes != 1 {
+		t.Fatal("stale domain accepted")
+	}
+}

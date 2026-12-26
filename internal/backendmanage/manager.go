@@ -458,6 +458,10 @@ func (m *Manager) UpdateAccountProxy(ctx context.Context, request *UpdateProxyRe
 	if err != nil {
 		return nil, err
 	}
+	return m.applyReplacements(ctx, replacements)
+}
+
+func (m *Manager) applyReplacements(ctx context.Context, replacements []proxyReplacement) ([]View, error) {
 	if err := m.persistProxyReplacements(ctx, replacements); err != nil {
 		return nil, err
 	}
@@ -634,33 +638,85 @@ func (m *Manager) prepareProxyReplacements(ctx context.Context, targets []Defini
 			}
 			updated.Connection = &connection
 		}
-		if err := config.NormalizeAndValidateBackend(&updated.Backend); err != nil {
-			return nil, err
-		}
-		live, cbBackend, err := m.probeBackend(ctx, &updated)
-		if err != nil {
-			return nil, fmt.Errorf("validate backend %q through candidate proxy: %w", updated.Backend.Name, err)
-		}
-		previousLive, err := m.runtime.GetBackend(updated.Backend.Name)
+		item, err := m.prepareReplacement(ctx, previous, updated)
 		if err != nil {
 			return nil, err
 		}
-		encrypted, err := m.cipher.seal(updated.Backend.Name, &updated)
-		if err != nil {
-			return nil, err
-		}
-		previousEncrypted, err := m.cipher.seal(previous.Backend.Name, &previous)
-		if err != nil {
-			return nil, err
-		}
-		previousCB, _ := previousLive.(*backend.CircuitBreakerBackend)
-		replacements = append(replacements, proxyReplacement{
-			definition: &updated, encrypted: encrypted, previousEncrypted: previousEncrypted,
-			previousManaged: previous.Managed,
-			live:            live, previousLive: previousLive, cb: cbBackend, previousCB: previousCB,
-		})
+		replacements = append(replacements, item)
 	}
 	return replacements, nil
+}
+
+func (m *Manager) prepareReplacement(ctx context.Context, previous, updated Definition) (proxyReplacement, error) {
+	if err := config.NormalizeAndValidateBackend(&updated.Backend); err != nil {
+		return proxyReplacement{}, err
+	}
+	live, cbBackend, err := m.probeBackend(ctx, &updated)
+	if err != nil {
+		return proxyReplacement{}, fmt.Errorf("validate backend %q with new connection: %w", updated.Backend.Name, err)
+	}
+	previousLive, err := m.runtime.GetBackend(updated.Backend.Name)
+	if err != nil {
+		return proxyReplacement{}, err
+	}
+	encrypted, err := m.cipher.seal(updated.Backend.Name, &updated)
+	if err != nil {
+		return proxyReplacement{}, err
+	}
+	previousEncrypted, err := m.cipher.seal(previous.Backend.Name, &previous)
+	if err != nil {
+		return proxyReplacement{}, err
+	}
+	previousCB, _ := previousLive.(*backend.CircuitBreakerBackend)
+	return proxyReplacement{
+		definition: &updated, encrypted: encrypted, previousEncrypted: previousEncrypted,
+		previousManaged: previous.Managed, live: live, previousLive: previousLive, cb: cbBackend, previousCB: previousCB,
+	}, nil
+}
+
+// UseNativeOSS changes only the selected managed bucket and preserves its profile,
+// identity, proxy, quota and placement state. Reject stale dashboard submissions.
+func (m *Manager) UseNativeOSS(ctx context.Context, name, expectedDomain, origin string) error {
+	if !m.Enabled() {
+		return errors.New("managed storage is disabled")
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || origin != "https://"+u.Host || strings.Contains(origin, "*") {
+		return errors.New("expected an exact HTTPS origin")
+	}
+	m.createMu.Lock()
+	defer m.createMu.Unlock()
+	m.mu.RLock()
+	d := m.definitions[name]
+	if d == nil || !d.Managed || d.Backend.Provider != config.OSS || expectedDomain == "" || d.Backend.CustomDomain != expectedDomain {
+		m.mu.RUnlock()
+		return errors.New("OSS bucket or custom domain changed")
+	}
+	previous := *d
+	m.mu.RUnlock()
+	updated := previous
+	updated.Backend.CustomDomain = ""
+	item, err := m.prepareReplacement(ctx, previous, updated)
+	if err != nil {
+		return err
+	}
+	be := item.live
+	if item.cb != nil {
+		be = item.cb.Unwrap()
+	}
+	probe, ok := be.(interface {
+		VerifyNativeOSS(context.Context, string) error
+	})
+	if !ok {
+		return errors.New("OSS verification unavailable")
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	if err = probe.VerifyNativeOSS(probeCtx, origin); err != nil {
+		return err
+	}
+	_, err = m.applyReplacements(ctx, []proxyReplacement{item})
+	return err
 }
 
 func newProfileID() (string, error) {

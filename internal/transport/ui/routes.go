@@ -64,6 +64,8 @@ var uiAPIRoutes = []uiAPIRoute{
 	{"/api/presign-settings", func(h *Handler) http.HandlerFunc { return h.handleAPIPresignSettings }, quotaTrackingNone, ""},
 	{"/api/bucket-pools", func(h *Handler) http.HandlerFunc { return h.handlePools }, quotaTrackingNone, ""},
 	{"/api/token-settings", func(h *Handler) http.HandlerFunc { return h.handleTokenSettings }, quotaTrackingNone, ""},
+	{"/api/oss-native-endpoint", func(h *Handler) http.HandlerFunc { return h.handleNativeOSS }, quotaTrackingTracked,
+		"Explicit endpoint verification issues one temporary PUT, HEAD, ranged GET and DELETE outside placement accounting"},
 	{"/api/bucket-cors", func(h *Handler) http.HandlerFunc { return h.handleBucketCORS }, quotaTrackingTracked,
 		"bucket policy management calls operate on the provider control plane outside object quota accounting"},
 	{"/api/tree", func(h *Handler) http.HandlerFunc { return h.handleTreeAPI }, quotaTrackingNone, ""},

@@ -199,10 +199,18 @@ func (h *Handler) handleBucketCORS(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodGet {
 		targets := make([]map[string]string, 0)
+		domains := map[string]string{}
+		if h.backendManagement.Enabled() {
+			for _, view := range h.backendManagement.List() {
+				if view.Managed && view.Provider == "aliyun_oss" && view.CustomDomain != "" {
+					domains[view.Name] = view.CustomDomain
+				}
+			}
+		}
 		for _, name := range h.corsFleet.BackendOrder() {
 			if t, ok := h.corsBackend(name); ok {
 				be, _ := h.corsFleet.GetBackend(name)
-				targets = append(targets, map[string]string{"name": name, "bucket": t.CORSBucket(), "provider": backend.ProviderOf(be)})
+				targets = append(targets, map[string]string{"name": name, "bucket": t.CORSBucket(), "provider": backend.ProviderOf(be), "custom_domain": domains[name]})
 			}
 		}
 		httputil.WriteJSON(w, 200, map[string]any{"backends": targets, "shared": h.backendManagement != nil && h.backendManagement.SharedCORS != nil})
@@ -476,4 +484,22 @@ func (h *Handler) handlePools(w http.ResponseWriter, r *http.Request) {
 		backends = h.backendManagement.List()
 	}
 	httputil.WriteJSON(w, 200, map[string]any{"revision": directupload.PoolRevision(raw), "pools": pools, "backends": backends, "readonly": h.tokens.ReadOnlyPools(), "tokens": tokens})
+}
+
+func (h *Handler) handleNativeOSS(w http.ResponseWriter, r *http.Request) {
+	settingsHeaders(w)
+	var in struct {
+		Backend string `json:"backend"`
+		Domain  string `json:"expected_domain"`
+		Origin  string `json:"origin"`
+	}
+	if !settingsPost(w, r, &in) {
+		return
+	}
+	if err := h.backendManagement.UseNativeOSS(r.Context(), in.Backend, in.Domain, in.Origin); err != nil {
+		httputil.WriteJSONError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	audit.Log(r.Context(), "storage.oss.native", slog.String("backend", in.Backend))
+	w.WriteHeader(http.StatusNoContent)
 }

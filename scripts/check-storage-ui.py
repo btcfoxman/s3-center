@@ -10,7 +10,7 @@ fixture = Path(os.environ["S3C_TEST_DASHBOARD"])
 catalog = {
     "revision": "test", "tokens": [], "readonly": {"oss-only": True},
     "pools": {"oss-only": {"id": "oss-only", "name": "OSS", "providers": ["aliyun_oss"]}},
-    "backends": [{"provider": "aliyun_oss", "bucket": "media", "name": "test-oss"}],
+    "backends": [{"provider": "aliyun_oss", "bucket": "media", "name": "test-oss", "custom_domain": "https://wrong.example.org"}],
 }
 writes = []
 
@@ -37,7 +37,12 @@ def respond(route):
         return route.fulfill(json=catalog)
     if path.endswith("/token-settings"):
         return route.fulfill(json={"revision": "test", "buckets": ["assets"], "tokens": []})
+    if path.endswith("/oss-native-endpoint"):
+        return route.fulfill(status=204)
     if path.endswith("/bucket-cors"):
+        if req.method == "POST" and req.post_data_json["backend"] == "test-oss":
+            return route.fulfill(json={"source":"live", "rules":[{"AllowedOrigins":["https://web.example.org"],
+                "AllowedMethods":["GET","HEAD","PUT"], "AllowedHeaders":["Content-Type"], "ExposeHeaders":["ETag"]}]})
         return route.fulfill(json={"shared": True, "backends": catalog["backends"],
                                    "rules": [], "source": "shared", "targets": []})
     return route.fulfill(json={})
@@ -53,6 +58,13 @@ with sync_playwright() as pw:
     page.goto("https://s3c.test/ui/")
     page.click("#storage-settings-btn")
     page.select_option("#ss-backend", "@aliyun_oss")
+    assert page.is_hidden("#ss-oss-native")
+    page.select_option("#ss-backend", "test-oss")
+    page.once("dialog", lambda dialog: dialog.accept())
+    with page.expect_response("**/oss-native-endpoint"):
+        page.click("#ss-oss-native")
+    page.wait_for_selector("#ss-oss-native", state="hidden")
+    assert writes[-1] == {"backend":"test-oss", "expected_domain":"https://wrong.example.org", "origin":"https://web.example.org"}
     page.click("#ss-pool-tab")
     page.click("#pool-add")
     page.fill("#pool-id", "private")
