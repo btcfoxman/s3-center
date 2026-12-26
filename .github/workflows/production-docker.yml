@@ -8,15 +8,15 @@ concurrency:
 permissions:
   contents: read
 jobs:
-  add-oss-client:
-    if: github.ref == 'refs/heads/ops/add-oss-client-be3a205'
+  restore-copy:
+    if: github.ref == 'refs/heads/ops/restore-token-copy-be3a205'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v6
-      - name: Add one isolated OSS client and verify existing policies
+      - name: Restore one matching legacy secret and verify dashboard access
         env:
-          CLIENT: ${{ secrets.S3C_ONETIME_1A7CE290 }}
+          CLIENT: ${{ secrets.S3C_ONETIME_BC84A95F }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -30,7 +30,7 @@ jobs:
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -p "${DEPLOY_PORT:-22}" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
           test -n "$CLIENT"
-          file=deploy/production/add-oss-client.py
+          file=deploy/production/restore-copy.py
           size=$(wc -c < "$file")
           { cat "$file"; printf '%s' "$CLIENT"; } | ssh -i ~/.ssh/deploy_key -p "${DEPLOY_PORT:-22}" "$DEPLOY_USER@$DEPLOY_HOST" \
             "python3 -c 'import sys;exec(sys.stdin.buffer.read(int(sys.argv.pop())))' '$DEPLOY_PATH' '$DEPLOY_SERVICE' '$size'"
