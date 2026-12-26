@@ -65,30 +65,51 @@
   function clearSelection(list) {
     for (const b of el(list).children) b.removeAttribute('aria-current');
   }
-  function fillRule(index) {
+  const copyOptions = el('ss-copy-options');
+  const copyTarget = el('ss-copy-target');
+  const copyCredential = el('ss-copy-credential');
+  function resetCopy() {
+    copyOptions.hidden = copyOptions.disabled = true;
+    copyTarget.replaceChildren();
+    copyCredential.value = '';
+  }
+  function fillRule(index, copying = false) {
+    resetCopy();
     ruleIndex = index;
     const isNew = index === null;
     const rule = isNew ? {AllowedMethods:['PUT'], AllowedHeaders:['Content-Type','x-amz-meta-upload-id','x-oss-meta-upload-id','x-cos-meta-upload-id'], ExposeHeaders:['ETag'], MaxAgeSeconds:600} : cors.rules[index];
     if (isNew) clearSelection('ss-cors-list');
     el('ss-cors-form').hidden = false;
-    const editable = cors.source === 'live' || cors.source === 'shared';
-    el('ss-cors-heading').textContent = editable ? (isNew ? '新增规则' : '编辑规则') : '规则详情';
+    const editable = copying || cors.source === 'live' || cors.source === 'shared';
+    el('ss-cors-heading').textContent = copying ? '复制跨域规则' : editable ? (isNew ? '新增规则' : '编辑规则') : '规则详情';
     for (const field of el('ss-cors-form').querySelectorAll('input,textarea')) field.disabled = !editable;
     el('ss-cors-actions').hidden = !editable;
-    el('ss-cors-delete').hidden = isNew;
+    el('ss-cors-delete').hidden = isNew || copying;
+    el('ss-copy-cancel').hidden = !copying;
+    el('ss-cors-save').textContent = copying ? '确认复制' : '保存规则';
     el('ss-origins').value = (rule.AllowedOrigins || []).join('\n');
     check('ss-methods', rule.AllowedMethods);
     el('ss-headers').value = (rule.AllowedHeaders || []).join(', ');
     el('ss-expose').value = (rule.ExposeHeaders || []).join(', ');
     el('ss-age').value = rule.MaxAgeSeconds ?? '';
-    el('ss-rule-id').value = rule.ID ?? '';
-    el('ss-rule-id').parentElement.hidden = cors.source === 'shared';
-    if (editable) el('ss-origins').focus();
+    el('ss-rule-id').value = copying ? '' : (rule.ID ?? '');
+    el('ss-rule-id').parentElement.hidden = copying || cors.source === 'shared';
+    if (copying) {
+      copyOptions.hidden = copyOptions.disabled = false;
+      copyTarget.add(new Option('请选择目标范围', ''));
+      for (const option of bucket.options) {
+        if (option.value !== bucket.value) copyTarget.append(option.cloneNode(true));
+      }
+      copyTarget.value = '';
+      copyTarget.onchange();
+      copyTarget.focus();
+    } else if (editable) el('ss-origins').focus();
   }
   function corsRequest(action, extra = {}) {
     return request('bucket-cors', {backend:bucket.value, cloudflare_token:el('ss-cf-token').value, action, ...extra});
   }
   async function readRules() {
+    resetCopy();
     const shared = bucket.value.startsWith('@');
     el('ss-cf-auth').hidden = shared || ['aliyun_oss','tencent_cos'].includes(bucket.selectedOptions[0]?.dataset.provider);
     el('ss-cors-sync').hidden = !sharedAvailable;
@@ -145,7 +166,22 @@
     }
     cors.rules.forEach((rule,index) => {
       const detail = [(rule.AllowedMethods || []).join(' / '), (rule.ExposeHeaders || []).join(', ')].filter(Boolean).join(' · ');
-      row(list, rule.AllowedOrigins.join(', '), detail, () => fillRule(index));
+      const origin = rule.AllowedOrigins.join(', ');
+      row(list, origin, detail, () => fillRule(index));
+      const source = list.lastElementChild;
+      const copy = document.createElement('button');
+      copy.type = 'button';
+      copy.className = 'ss-copy-rule';
+      copy.textContent = '复制到…';
+      copy.setAttribute('aria-label', '复制到其他范围 · '+origin+' · '+detail);
+      copy.disabled = bucket.options.length < 2;
+      copy.onclick = () => {
+        clearSelection('ss-cors-list');
+        source.setAttribute('aria-current', 'true');
+        message('');
+        fillRule(index, true);
+      };
+      list.append(copy);
     });
     el('ss-cors-new').disabled = !editable;
     if (!cors.rules.length) list.textContent = shared ? '尚未设置共享规则。' : '当前桶还没有 CORS 规则。';
@@ -159,7 +195,7 @@
     const result = await request('bucket-cors');
     sharedAvailable = result.shared;
     if (sharedAvailable) {bucket.add(new Option('所有桶（含后续新增）', '@all'));for(const [id,label] of Object.entries(cloudLabels))bucket.add(new Option(label+' · 所有桶','@'+id));}
-    result.backends.forEach(b => {const o=new Option((cloudLabels[b.provider]||'S3')+' · '+b.bucket + ' · ' + b.name, b.name);o.dataset.provider=b.provider;if(b.custom_domain)o.dataset.customDomain=b.custom_domain;bucket.add(o)});
+    result.backends.forEach(b => {const o=new Option((cloudLabels[b.provider]||'S3')+' · '+b.bucket + ' · ' + b.name, b.name);o.dataset.provider=b.provider;o.dataset.bucket=b.bucket;if(b.custom_domain)o.dataset.customDomain=b.custom_domain;bucket.add(o)});
     return readRules();
   }
   const sections = {
@@ -167,6 +203,7 @@
     'ss-general':'ss-general-tab', 'presign-settings-dialog':'presign-settings-btn'
   };
   function tab(current) {
+    resetCopy();
     for (const [section,button] of Object.entries(sections)) {
       if (!el(button)) continue;
       el(button).setAttribute('aria-pressed', String(current === section));
@@ -185,6 +222,7 @@
   trigger.onclick = () => { dialog.showModal(); run(openCORS); };
   el('ss-close').onclick = () => dialog.close();
   dialog.addEventListener('close', () => {
+    resetCopy();
     el('ss-cf-token').value = '';
     if (tokenTab) el('ss-secret').value = '';
   });
@@ -204,6 +242,84 @@
     run(readRules);
   };
   el('ss-cors-new').onclick = () => fillRule(null);
+  const uploadMarkers = {
+    aliyun_oss:'x-oss-meta-upload-id', tencent_cos:'x-cos-meta-upload-id', cloudflare_r2:'x-amz-meta-upload-id'
+  };
+  function missingMarkers() {
+    if (!copyTarget.value || !values('ss-methods').includes('PUT')) return [];
+    const allowed = headers(el('ss-headers').value.toLowerCase());
+    const provider = copyTarget.selectedOptions[0].dataset.provider || copyTarget.value.slice(1);
+    const required = copyTarget.value === '@all' ? Object.values(uploadMarkers)
+      : [uploadMarkers[provider] || uploadMarkers.cloudflare_r2];
+    return required.filter(name => !allowed.some(h => h === name || (h.endsWith('*') && name.startsWith(h.slice(0,-1)))));
+  }
+  function showMarkers() {
+    const missing = missingMarkers();
+    const hint = el('ss-copy-markers');
+    hint.hidden = !missing.length;
+    hint.querySelector('span').textContent = '目标直传可能需要 '+missing.join(', ')+'。';
+  }
+  el('ss-copy-add-headers').onclick = () => {
+    const input = el('ss-headers');
+    input.value = [...headers(input.value), ...missingMarkers()].join(', ');
+    showMarkers();
+  };
+  el('ss-methods').onchange = el('ss-headers').oninput = showMarkers;
+  copyTarget.onchange = () => {
+    const target = copyTarget.value;
+    const provider = copyTarget.selectedOptions[0]?.dataset.provider;
+    copyCredential.value = '';
+    copyCredential.parentElement.hidden = provider !== 'cloudflare_r2';
+    const from = cors.source === 'snapshot' ? '从最近的只读快照复制。' : '';
+    let scope = target ? '仅向选中的桶添加规则。' : '可先调整下方副本，原规则保持不变。';
+    if (target.startsWith('@')) {
+      const affected = Array.from(bucket.options)
+        .filter(o => o.dataset.bucket && (target === '@all' || o.dataset.provider === target.slice(1)))
+        .map(o => o.dataset.bucket);
+      scope = affected.length
+        ? '会同步至 '+affected.length+' 个桶（'+affected.join('、')+'）及此范围后续新增的桶。'
+        : '当前没有匹配的桶，后续新增的桶将自动同步。';
+    }
+    el('ss-copy-scope').textContent = from + scope;
+    showMarkers();
+  };
+  el('ss-copy-cancel').onclick = () => {
+    resetCopy();
+    clearSelection('ss-cors-list');
+    el('ss-cors-form').hidden = true;
+    message('');
+  };
+  // Match the service's rule equivalence. IDs are owned by the destination.
+  function ruleKey(rule) {
+    const sorted = (items, fold = false) => (items || []).map(v => fold ? v.toLowerCase() : v).sort();
+    return JSON.stringify([sorted(rule.AllowedOrigins), sorted(rule.AllowedMethods),
+      sorted(rule.AllowedHeaders,true), sorted(rule.ExposeHeaders,true), rule.MaxAgeSeconds ?? 0]);
+  }
+  async function copyRule(rule) {
+    const backend = copyTarget.value;
+    if (!backend || backend === bucket.value) throw new Error('请选择其他目标范围。');
+    const label = copyTarget.selectedOptions[0].text;
+    const shared = backend.startsWith('@');
+    const token = copyCredential.parentElement.hidden ? '' : copyCredential.value.trim();
+    const destination = {backend, cloudflare_token:token};
+    const state = await request('bucket-cors', {...destination, action:'read'});
+    if (state.source !== (shared ? 'shared' : 'live') || !state.revision) {
+      throw new Error('目标范围当前只读，请先提供目标桶的管理凭据。');
+    }
+    const key = ruleKey(rule);
+    if (state.rules.some(r => ruleKey(r) === key)) return label+' 已有相同规则，未重复添加。';
+    await request('bucket-cors', {...destination, action:'create', revision:state.revision, rule});
+    bucket.value = backend;
+    el('ss-cf-token').value = token;
+    el('ss-cf-auth').open = false;
+    try { await readRules(); }
+    catch { throw new Error('已提交到 '+label+'，请重新读取以核对结果。'); }
+    if (!cors.rules.some(r => ruleKey(r) === key)) throw new Error('目标范围暂未读到副本，请重新读取。');
+    if (shared && cors.targets.some(t => !['verified','browser_verified'].includes(t.state))) {
+      return '已复制到 '+label+'，部分桶尚未同步，请查看上方状态。';
+    }
+    return '已复制到 '+label+'，原规则已保留。';
+  }
   async function saveRule(action, rule) {
     await corsRequest(action, {revision:cors.revision, index:ruleIndex, rule});
     try { await readRules(); }
@@ -212,14 +328,20 @@
   }
   el('ss-cors-form').onsubmit = event => {
     event.preventDefault();
-    if (!['live','shared'].includes(cors?.source)) return;
+    const copying = !copyOptions.hidden;
+    if (!copying && !['live','shared'].includes(cors?.source)) return;
     const rule = {
       AllowedOrigins:lines(el('ss-origins').value), AllowedMethods:values('ss-methods'),
       AllowedHeaders:headers(el('ss-headers').value), ExposeHeaders:headers(el('ss-expose').value),
       MaxAgeSeconds:el('ss-age').value === '' ? null : Number(el('ss-age').value),
       ID:el('ss-rule-id').value || null
     };
-    run(() => saveRule(ruleIndex === null ? 'create' : 'update', rule));
+    if (copying) {
+      delete rule.ID;
+      run(() => copyRule(rule));
+    } else {
+      run(() => saveRule(ruleIndex === null ? 'create' : 'update', rule));
+    }
   };
   el('ss-cors-delete').onclick = () => {
     if (confirm('从 ' + bucket.selectedOptions[0].text + ' 删除这条 CORS 规则？')) run(() => saveRule('delete'));

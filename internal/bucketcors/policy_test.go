@@ -162,3 +162,31 @@ func TestProviderRulesAndOSSOwnership(t *testing.T) {
 		t.Fatal(shared, err)
 	}
 }
+
+func TestMergeCopiedRulesAcrossScopes(t *testing.T) {
+	globalID, vendorID := "global", "vendor"
+	a := types.CORSRule{ID: &globalID, AllowedOrigins: []string{"https://client.example"}, AllowedMethods: []string{"PUT"}, AllowedHeaders: []string{"Content-Type", "X-Oss-Meta-Upload-Id"}}
+	b := a
+	b.ID = &vendorID
+	b.AllowedHeaders = []string{"x-oss-meta-upload-id", "content-type"}
+	p := Policy{Rules: []types.CORSRule{a, b}}
+	merged := Merge([]types.CORSRule{b}, p)
+	if len(merged) != 1 || !sameRule(merged[0], a) {
+		t.Fatal("overlapping copies should produce one effective rule")
+	}
+	p.Rules = []types.CORSRule{b}
+	p.Retired = []string{globalID}
+	remaining := Merge(merged, p)
+	if len(remaining) != 1 || remaining[0].ID != &vendorID {
+		t.Fatal("retiring global copy removed provider rule")
+	}
+	local := a
+	local.ID = nil
+	if got := Merge([]types.CORSRule{local}, p); len(got) != 1 || got[0].ID != nil {
+		t.Fatal("local rule changed ownership")
+	}
+	b.AllowedOrigins = []string{"https://other.example"}
+	if len(Merge(nil, Policy{Rules: []types.CORSRule{a, b}})) != 2 {
+		t.Fatal("distinct rules must be retained")
+	}
+}
