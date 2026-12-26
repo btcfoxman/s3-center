@@ -70,12 +70,46 @@ func (h *Handler) handleTokenSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		audit.Log(r.Context(), "direct_upload.token.changed", slog.String("action", change.Action), slog.String("original_name", change.OriginalName), slog.String("name", change.Policy.Name))
 	}
-	tokens, version, err := h.tokens.List(r.Context())
+	settings, err := h.tokens.Settings(r.Context())
 	if err != nil {
 		httputil.WriteJSONError(w, 503, "读取 Token 列表失败")
 		return
 	}
-	httputil.WriteJSON(w, 200, map[string]any{"tokens": tokens, "revision": version, "buckets": buckets})
+	httputil.WriteJSON(w, 200, struct {
+		directupload.TokenSettings
+		Buckets []string `json:"buckets"`
+	}{settings, buckets})
+}
+
+// handleTokenSecret is a separate session- and CSRF-protected POST. Avoid
+// sending any original in a settings, pool or dashboard response.
+func (h *Handler) handleTokenSecret(w http.ResponseWriter, r *http.Request) {
+	settingsHeaders(w)
+	var in struct {
+		Name     string `json:"name"`
+		Revision string `json:"revision"`
+	}
+	if !settingsPost(w, r, &in) {
+		return
+	}
+	if h.tokens == nil {
+		httputil.WriteJSONError(w, 503, "直传 Token 管理未启用")
+		return
+	}
+	secret, err := h.tokens.CopySecret(r.Context(), in.Name, in.Revision)
+	if err != nil {
+		switch {
+		case errors.Is(err, directupload.ErrTokenConflict):
+			httputil.WriteJSONError(w, 409, "Token 已变更，请重新读取后再复制。")
+		case errors.Is(err, directupload.ErrTokenPolicy):
+			httputil.WriteJSONError(w, 404, "无法读取该密钥原值。")
+		default:
+			httputil.WriteJSONError(w, 503, "读取密钥失败。")
+		}
+		return
+	}
+	audit.Log(r.Context(), "direct_upload.token.copied", slog.String("name", in.Name))
+	httputil.WriteJSON(w, 200, map[string]string{"secret": secret})
 }
 
 type CORSFleet interface {

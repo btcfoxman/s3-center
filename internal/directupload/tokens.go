@@ -2,6 +2,7 @@ package directupload
 
 import (
 	"context"
+	"crypto/cipher"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -34,6 +35,7 @@ type TokenPolicy struct {
 }
 
 type storedToken struct {
+	Sealed   []byte `json:"sealed,omitempty"`
 	Identity string `json:"identity,omitempty"`
 	TokenPolicy
 	Digest string `json:"digest,omitempty"`
@@ -42,11 +44,13 @@ type storedToken struct {
 // A missing override follows YAML. A null override revokes that name, including
 // after restart. A policy-only edit continues to follow the configured secret.
 type TokenRegistry struct {
-	edit       sync.Mutex
-	seeds      []config.StoragePool
-	fleet      Fleet
-	configured map[string]storedToken
-	store      core.RuntimeSettingsStore
+	edit              sync.Mutex
+	seeds             []config.StoragePool
+	fleet             Fleet
+	configured        map[string]storedToken
+	configuredSecrets map[string]string
+	secretCipher      cipher.AEAD
+	store             core.RuntimeSettingsStore
 }
 
 func tokenDigest(raw string) string {
@@ -55,8 +59,9 @@ func tokenDigest(raw string) string {
 }
 
 func NewTokenRegistry(tokens []config.DirectUploadToken, store core.RuntimeSettingsStore) *TokenRegistry {
-	r := &TokenRegistry{configured: make(map[string]storedToken), store: store}
+	r := &TokenRegistry{configured: make(map[string]storedToken), configuredSecrets: make(map[string]string), store: store}
 	for _, t := range tokens {
+		r.configuredSecrets[t.Name] = t.Token
 		r.configured[t.Name] = storedToken{TokenPolicy: TokenPolicy{Name: t.Name, Scopes: t.Scopes, Buckets: t.Buckets, Prefixes: t.Prefixes, Pools: t.Pools}, Digest: tokenDigest(t.Token)}
 	}
 	return r
@@ -135,11 +140,15 @@ func (r *TokenRegistry) List(ctx context.Context) ([]TokenPolicy, string, error)
 	if err != nil {
 		return nil, "", err
 	}
+	return state.policies(), state.version(), nil
+}
+
+func (state tokenSnapshot) policies() []TokenPolicy {
 	result := make([]TokenPolicy, 0, len(state.effective))
 	for _, name := range slices.Sorted(maps.Keys(state.effective)) {
 		result = append(result, state.effective[name].TokenPolicy)
 	}
-	return result, state.version(), nil
+	return result
 }
 
 type TokenChange struct {
@@ -168,6 +177,16 @@ func (r *TokenRegistry) Change(ctx context.Context, in *TokenChange, buckets []s
 	}
 	current, exists := state.effective[in.OriginalName]
 	switch in.Action {
+	case "restore":
+		// Backfill only a known, matching value. Never change identity or grants.
+		if !exists || r.secretCipher == nil || in.Secret == "" || subtle.ConstantTimeCompare([]byte(tokenDigest(in.Secret)), []byte(current.Digest)) != 1 {
+			return ErrTokenPolicy
+		}
+		entry := state.overrides[in.OriginalName]
+		if entry == nil || entry.Digest == "" || len(entry.Sealed) != 0 {
+			return ErrTokenConflict
+		}
+		entry.Sealed = r.sealSecret(current, in.Secret)
 	case "delete":
 		if !exists {
 			return ErrTokenConflict
@@ -213,12 +232,18 @@ func (r *TokenRegistry) Change(ctx context.Context, in *TokenChange, buckets []s
 		switch {
 		case in.Secret != "":
 			entry.Digest = tokenDigest(in.Secret)
+			entry.Sealed = r.sealSecret(entry, in.Secret)
 		case in.Action == "create":
 			return fmt.Errorf("%w：请生成或填写密钥", ErrTokenPolicy)
 		case in.Policy.Name != in.OriginalName:
 			entry.Digest = current.Digest
+			entry.Sealed = current.Sealed
+			if len(entry.Sealed) == 0 {
+				entry.Sealed = r.sealSecret(entry, r.original(current))
+			}
 		case state.overrides[in.OriginalName] != nil:
 			entry.Digest = state.overrides[in.OriginalName].Digest
+			entry.Sealed = current.Sealed
 		}
 		if entry.Digest != "" {
 			for name, other := range state.effective {

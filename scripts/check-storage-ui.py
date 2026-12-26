@@ -36,7 +36,13 @@ def respond(route):
     if path.endswith("/bucket-pools"):
         return route.fulfill(json=catalog)
     if path.endswith("/token-settings"):
-        return route.fulfill(json={"revision": "test", "buckets": ["assets"], "tokens": []})
+        return route.fulfill(json={"revision": "test", "buckets": ["assets"], "can_store_secret": True,
+            "secret_hints":{"client":"demo••••••••1234"},
+            "tokens":[{"name":"client","pools":["oss-only"],"buckets":["assets"],"scopes":["objects:list"]},
+                      {"name":"legacy","pools":["oss-only"]}]})
+    if path.endswith("/token-secret"):
+        assert req.method == "POST" and req.post_data_json == {"name":"client","revision":"test"}
+        return route.fulfill(json={"secret":"demo-clipboard-test-value-1234"})
     if path.endswith("/oss-native-endpoint"):
         return route.fulfill(status=204)
     if path.endswith("/bucket-cors"):
@@ -55,6 +61,10 @@ with sync_playwright() as pw:
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.route("**/*", respond)
     page.set_default_timeout(4000)
+    page.add_init_script("""Object.defineProperty(navigator, 'clipboard', {value:{
+      async write(items) { window.copied = await (await items[0].getType('text/plain')).text(); },
+      async writeText(text) { window.copied = text; }
+    }});""")
     page.goto("https://s3c.test/ui/")
     page.click("#storage-settings-btn")
     page.select_option("#ss-backend", "@aliyun_oss")
@@ -75,6 +85,20 @@ with sync_playwright() as pw:
     page.click("#pool-actions button[type=submit]")
     page.click("#ss-token-tab")
     assert writes[-1]["pool"]["backends"] == ["test-oss"]
+    page.locator("#ss-token-list button").last.click()
+    assert page.is_disabled("#ss-copy")
+    page.locator("#ss-token-list button").first.click()
+    assert page.get_attribute("#ss-secret", "placeholder") == "demo••••••••1234"
+    assert page.input_value("#ss-secret") == "" and "demo-clipboard" not in page.content()
+    page.click("#ss-copy")
+    page.wait_for_function("window.copied === 'demo-clipboard-test-value-1234'")
+    assert page.input_value("#ss-secret") == "" and "demo-clipboard" not in page.content()
+    page.fill("#ss-secret", "new-draft")
+    assert page.inner_text("#ss-copy") == "复制新值"
+    page.click("#ss-copy")
+    page.wait_for_function("window.copied === 'new-draft'")
+    page.fill("#ss-secret", "")
+    assert page.inner_text("#ss-copy") == "复制原值"
     page.click("#ss-token-new")
     page.fill("#ss-name", "example")
     page.click("#ss-generate")

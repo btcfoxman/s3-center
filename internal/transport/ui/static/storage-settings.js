@@ -320,7 +320,12 @@
     el('ss-name').value = originalName || '';
     el('ss-secret').value = '';
     el('ss-secret').required = !policy;
-    el('ss-secret-hint').textContent = policy ? '留空沿用当前密钥，填写新值即轮换' : '保存前请复制密钥，之后仅显示名称';
+    const hint = savedHint();
+    el('ss-secret').placeholder = hint || (policy ? '留空沿用当前密钥' : '填写或生成密钥');
+    el('ss-secret-hint').textContent = policy
+      ? (hint ? '留空保留原值，填写新值并保存后轮换。' : '当前原值不可用，留空可保留现有密钥。')
+      : (tokens.can_store_secret ? '保存后可复制原值。' : '请在保存前复制，当前环境仅保存摘要。');
+    updateCopyButton();
     el('ss-prefixes').value = (policy?.prefixes || []).join('\n');
     check('ss-scopes', policy?.scopes);
     check('ss-buckets', policy?.buckets);
@@ -332,16 +337,44 @@
   tokenTab.onclick = () => run(() => { tab('ss-tokens'); return readTokens(); });
   el('ss-token-read').onclick = () => run(readTokens);
   el('ss-token-new').onclick = () => editToken(null);
+  function savedHint() {
+    const hints = tokens?.secret_hints;
+    return originalName !== null && hints && Object.hasOwn(hints, originalName) ? hints[originalName] : '';
+  }
+  function updateCopyButton() {
+    const draft = el('ss-secret').value;
+    const button = el('ss-copy');
+    button.textContent = originalName === null ? '复制' : draft ? '复制新值' : '复制原值';
+    button.disabled = !draft && !savedHint();
+  }
+  el('ss-secret').oninput = updateCopyButton;
   el('ss-generate').onclick = () => {
     const bytes = crypto.getRandomValues(new Uint8Array(32));
     el('ss-secret').value = Array.from(bytes, b => b.toString(16).padStart(2,'0')).join('');
-    message('已生成密钥，请在保存前复制到调用方的密钥配置。');
+    updateCopyButton();
+    message('已生成新密钥，保存后生效。');
   };
   el('ss-copy').onclick = () => run(async () => {
-    const secret = el('ss-secret').value;
-    if (!secret) throw new Error('请先生成或填写新密钥。');
-    await navigator.clipboard.writeText(secret);
-    return '密钥已复制。';
+    const draft = el('ss-secret').value;
+    const clipboard = navigator.clipboard;
+    if (!clipboard) throw new Error('请通过 HTTPS 打开后台并允许写入剪贴板。');
+    if (draft) {
+      await clipboard.writeText(draft);
+      return '已复制新密钥。';
+    }
+    if (!savedHint()) throw new Error('当前密钥原值不可用。');
+    const original = request('token-secret', {name:originalName, revision:tokens.revision}).then(data => {
+      if (!data?.secret) throw new Error('未能读取密钥原值。');
+      return data.secret;
+    });
+    // Begin the clipboard write in the click event for browsers requiring a user gesture.
+    if (window.ClipboardItem && clipboard.write) {
+      const text = original.then(value => new Blob([value], {type:'text/plain'}));
+      await Promise.all([original, clipboard.write([new ClipboardItem({'text/plain':text})])]);
+    } else {
+      await clipboard.writeText(await original);
+    }
+    return '已复制密钥原值。';
   });
   async function saveToken(action, policy) {
     const result = await request('token-settings', {action, policy, original_name:originalName || '', revision:tokens.revision, secret: action === 'delete' ? '' : el('ss-secret').value});

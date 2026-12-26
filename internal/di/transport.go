@@ -61,7 +61,16 @@ func ProvideDirectUploadManager(i do.Injector) (*directupload.Manager, error) {
 	if r.err != nil {
 		return nil, r.err
 	}
-	return directupload.NewWithFleet(&cfg.DirectUpload, stores, runtime, cfg.Buckets)
+	manager, err := directupload.NewWithFleet(&cfg.DirectUpload, stores, runtime, cfg.Buckets)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.ManagedBackends.Enabled {
+		if err := manager.Tokens.EnableSecretStorage(cfg.ManagedBackends.MasterKey); err != nil {
+			return nil, err
+		}
+	}
+	return manager, nil
 }
 
 func ProvideDirectUploadHandler(i do.Injector) (*directapi.Handler, error) {

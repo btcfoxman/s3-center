@@ -55,7 +55,7 @@
         <h3 id="ss-token-heading"></h3>
         <label>名称<input id="ss-name" maxlength="128" required></label>
         <label for="ss-secret">密钥 <small id="ss-secret-hint"></small></label>
-        <div class="ss-secret"><input id="ss-secret" type="password" autocomplete="new-password" minlength="24" maxlength="1024"><button id="ss-generate" type="button">生成</button><button id="ss-copy" type="button">复制</button></div>
+        <div class="ss-secret"><input id="ss-secret" aria-describedby="ss-secret-hint" type="password" autocomplete="new-password" minlength="24" maxlength="1024"><button id="ss-generate" type="button">生成</button><button id="ss-copy" type="button">复制</button></div>
         <fieldset class="ss-checks" id="ss-scopes"><legend>API 权限</legend>{{range tokenScopes}}<label><input type="checkbox" value="{{.}}">{{.}}</label>{{end}}</fieldset>
         <fieldset class="ss-checks" id="ss-buckets"><legend>逻辑 Bucket（全部取消表示不限）</legend></fieldset>
         <fieldset class="ss-checks" id="ss-token-pools"><legend>物理桶池（可多选，取并集）</legend></fieldset><p id="ss-token-preview"></p>
