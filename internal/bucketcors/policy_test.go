@@ -16,11 +16,13 @@ import (
 type testTarget struct {
 	backend.ObjectBackend
 	name       string
+	vendor     string
 	rules      []types.CORSRule
 	needsToken bool
 	writes     int
 }
 
+func (t *testTarget) ProviderName() string { return t.vendor }
 func (t *testTarget) CORSIdentity() string { return "test/" + t.name }
 func (t *testTarget) CORSBucket() string   { return t.name }
 func (t *testTarget) ReadCORS(_ context.Context, token string) ([]types.CORSRule, error) {
@@ -31,6 +33,11 @@ func (t *testTarget) ReadCORS(_ context.Context, token string) ([]types.CORSRule
 }
 func (t *testTarget) WriteCORS(_ context.Context, _ string, r []types.CORSRule) error {
 	t.rules = slices.Clone(r)
+	if t.vendor == config.OSS {
+		for i := range t.rules {
+			t.rules[i].ID = nil
+		}
+	}
 	t.writes++
 	return nil
 }
@@ -94,5 +101,44 @@ func TestSharedPolicyAcrossExistingAndNewBuckets(t *testing.T) {
 	s.SyncFleet(ctx, false)
 	if len(f["a"].rules) != 2 || len(f["b"].rules) != 1 || !sameRule(f["b"].rules[0], local) || len(f["c"].rules) != 0 {
 		t.Fatal("removal affected bucket-local policy")
+	}
+}
+
+func TestProviderRulesAndOSSOwnership(t *testing.T) {
+	ctx := t.Context()
+	store, e := sqlite.NewStore(ctx, &config.DatabaseConfig{Path: filepath.Join(t.TempDir(), "policy.db")}, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(store.Close)
+	local := types.CORSRule{AllowedOrigins: []string{"https://local.test"}, AllowedMethods: []string{"GET"}}
+	desired := types.CORSRule{AllowedOrigins: []string{"https://web.test"}, AllowedMethods: []string{"PUT"}}
+	f := testFleet{"oss": {name: "oss", vendor: config.OSS, rules: []types.CORSRule{local}}, "cos": {name: "cos", vendor: config.COS}}
+	svc := Service{Store: store, Fleet: f}
+	ali := svc.ForProvider(config.OSS)
+	p, e := ali.Policy(ctx)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = ali.Change(ctx, "create", nil, desired, p.Revision); e != nil {
+		t.Fatal(e)
+	}
+	ready, e := svc.Eligible(ctx, f.BackendOrder())
+	if e != nil || !slices.Equal(ready, []string{"cos"}) {
+		t.Fatal(ready, e)
+	}
+	svc.SyncFleet(ctx, false)
+	ready, e = svc.Eligible(ctx, f.BackendOrder())
+	if e != nil || len(ready) != 2 || len(f["oss"].rules) != 2 || f["cos"].writes != 0 {
+		t.Fatal(ready, e)
+	}
+	p, _ = ali.Policy(ctx)
+	i := 0
+	if e = ali.Change(ctx, "delete", &i, types.CORSRule{}, p.Revision); e != nil {
+		t.Fatal(e)
+	}
+	svc.SyncFleet(ctx, false)
+	if len(f["oss"].rules) != 1 || !sameRule(f["oss"].rules[0], local) {
+		t.Fatal("retired rules or changed local rules")
 	}
 }

@@ -9,7 +9,7 @@ permissions:
   contents: read
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v6
@@ -23,10 +23,11 @@ jobs:
           node --check internal/transport/ui/connector/connector.mjs
       - name: Exercise storage settings in Chromium
         env:
+          S3C_BROWSER: chrome
           S3C_TEST_DASHBOARD: ${{ runner.temp }}/dashboard.html
         run: |
           python -m pip install playwright==1.56.0
-          python -m playwright install chromium
+          google-chrome --version
           go test -count=1 ./internal/transport/ui -run TestStorageCloudDashboard
           python scripts/check-storage-ui.py
       - run: go test ./...

@@ -1,8 +1,12 @@
-# S3 Center Cloudflare Connector 2.1
+# S3 Center Connector 2.2
 
 This local connector opens each Cloudflare identity in an independent **native Google Chrome** profile and forces that profile through the proxy selected in S3 Center.
 
 Version 2.1 does not use the machine's default browser profile or Microsoft Edge. Edge can implicitly sign a new profile into the Windows account, so Connector 2.1 starts from a fresh unsigned Chrome-only data directory, disables sync, first-run import, extensions, and password storage, and clearly names the profile `S3 Center <id>`. It also does not launch Cloudflare with Playwright, Selenium, WebDriver, or a remote-debugging connection. A loopback-only relay applies the per-profile proxy and optional proxy authentication. A random loopback control page verifies the exit IP and accepts the one-time Token after the administrator creates it on Cloudflare; no extension modifies or observes the Cloudflare login page.
+
+## OSS and COS
+
+Choose the provider in storage settings before starting a session. Version 2.2 preserves existing R2 profiles and uses independent oss- and cos- profiles. Confirm the S3 Center destination on the local page before importing a dedicated RAM or CAM bootstrap credential. Include the session token for STS credentials. Do not use a root key. After selecting a bucket, revoke any long-lived bootstrap key in the cloud console, including after abandoned sessions. The R2-specific instructions below still apply to Cloudflare.
 
 ## Install (Windows, current user only)
 

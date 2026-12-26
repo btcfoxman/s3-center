@@ -1,8 +1,14 @@
 openapi: 3.1.0
 info:
   title: S3 Center Index Mode API
-  version: 1.0.0
-  description: Control-plane API. Object bodies transfer directly between the client and the selected upstream R2/S3.
+  version: 1.1.0
+  description: |
+    Clients transfer bytes directly to R2, OSS, COS or S3. Use the returned URL, method
+    and headers verbatim. Each Bearer token authorizes logical buckets, prefixes,
+    operations and physical storage pools. No client-side backend selection.
+    Upload sessions and idempotency keys belong to one token. Lists and downloads
+    exclude unauthorized copies. Overwrite and deletion require access to every copy.
+    A pool with no capacity returns 507. Pending shared CORS verification returns 503.
 servers:
   - url: https://s3-api.aiid.qzz.io
 security:

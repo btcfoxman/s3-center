@@ -174,6 +174,9 @@ func (r *TokenRegistry) Change(ctx context.Context, in *TokenChange, buckets []s
 		}
 		state.overrides[in.OriginalName] = nil
 	case "create", "update":
+		if in.Action == "create" && in.OriginalName != "" {
+			return ErrTokenPolicy
+		}
 		if in.Action == "update" && !exists {
 			return ErrTokenConflict
 		}

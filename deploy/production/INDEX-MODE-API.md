@@ -6,7 +6,7 @@
 
 逻辑 Bucket：`assets`
 
-本文是第三方系统接入 S3 Center **索引模式**的公开契约。索引模式下，S3 Center 只负责身份验证、逻辑目录、R2/S3 选址、容量预留和限时授权；文件内容始终由调用方直接上传到、下载自实际的上游 R2/S3。
+本文是第三方系统接入 S3 Center **索引模式**的公开契约。索引模式下，S3 Center 只负责身份验证、逻辑目录、R2、OSS、COS 或其他 S3 存储选址、容量预留和限时授权；文件内容始终由调用方直接上传到、下载自实际的上游 R2、OSS、COS 或其他 S3 存储。
 
 机器可读定义见 [`index-mode-openapi.yaml`](index-mode-openapi.yaml)。
 
@@ -34,6 +34,10 @@ Token 应只保存在服务端或可信客户端。不要把长期 Bearer Token 
 
 ### 1.1 管理员为第三方签发 Token
 
+物理存储范围由管理员在「桶池管理」和「Bearer Token」中维护。详见[多云账号、授权与桶池](MULTICLOUD.md)。客户端继续提交逻辑 Bucket 和 Key。禁止把云厂商、物理桶、域名或池 ID 加入业务请求。返回的 URL、签名参数及 Header 随厂商而变，必须原样使用，不得替换域名。
+
+只有当前 Token 有权访问的物理副本可以列出、读取和续签。覆盖或删除需要所有现有副本都在授权范围内。将 Token 换池不会搬迁对象。上传会话绑定发起 Token，同一个幂等键在不同 Token 下相互独立。
+
 每个第三方使用独立 Token，并在服务端配置中限制逻辑 Bucket、对象前缀和最小权限：
 
 ```yaml
@@ -43,6 +47,7 @@ direct_upload:
       token: "${S3_CENTER_TOKEN_ACME}"
       scopes: ["uploads:write", "uploads:read", "objects:read", "objects:list", "objects:delete"]
       buckets: ["assets"]
+      pools: ["r2-only"]
       prefixes: ["partners/acme/"]
 ```
 
@@ -55,7 +60,7 @@ direct_upload:
      │                                  │
      │                                  └─ HEAD / DELETE / Multipart finalize
      │
-     └──────── 文件字节 PUT / GET ───────────────────────> 实际 R2/S3
+     └──────── 文件字节 PUT / GET ───────────────────────> 实际 R2、OSS、COS 或其他 S3 存储
 ```
 
 - 上传响应里的 `upload.url`、下载响应里的 `request.url` 是上游真实预签名 URL，域名可能因对象所在的 R2 Account/S3 Provider 而不同。
@@ -114,7 +119,7 @@ curl --fail-with-body -X PUT '<upload.url>' \
   --data-binary @report.pdf
 ```
 
-上游返回 2xx 后，文件字节已经在实际 R2/S3，但逻辑目录尚未生效。
+上游返回 2xx 后，文件字节已经在实际 R2、OSS、COS 或其他 S3 存储，但逻辑目录尚未生效。
 
 ### 3.3 提交逻辑索引
 
@@ -139,7 +144,7 @@ S3 Center 会 `HEAD` 上游对象，验证字节数、Content-Type 与会话标�
 
 ## 4. 大文件原生 Multipart 上传
 
-当前最大声明对象为 5 TiB、最多 10,000 个 Part。除最后一个 Part 外，Cloudflare R2/S3 通常要求每个 Part 至少 5 MiB；建议使用 8–64 MiB 固定分片。
+当前最大声明对象为 5 TiB、最多 10,000 个 Part。建议采用 8–64 MiB 的固定分片，最后一片可小于 5 MiB。
 
 ### 4.1 创建 Multipart
 
@@ -276,7 +281,7 @@ Content-Type: application/json
 curl --fail-with-body -X GET '<request.url>' -o report.pdf
 ```
 
-这个 URL 就是本次临时访问链接。它对应索引中实际保存该对象的某个 R2/S3，不经过 S3 Center。它不是固定公开链接，过期后需重新申请。
+这个 URL 就是本次临时访问链接。它对应索引中实际保存该对象的某个 R2、OSS、COS 或其他 S3 存储，不经过 S3 Center。它不是固定公开链接，过期后需重新申请。
 
 ### 6.2 删除
 
@@ -302,7 +307,7 @@ curl -X DELETE \
   "https://s3-api.aiid.qzz.io/admin/api/objects?prefix=assets/partners/acme/2026/"
 ```
 
-目录删除以逻辑 Key 前缀为范围。S3 Center 从索引定位每个对象的实际 R2/S3 和物理 Key，通过各账号配置的代理调用上游删除 API，并同步释放索引额度；临时失败的物理副本会进入 Cleanup Queue 重试。文件内容不会先下载到 S3 Center。
+目录删除以逻辑 Key 前缀为范围。S3 Center 从索引定位每个对象的实际 R2、OSS、COS 或其他 S3 存储和物理 Key，通过各账号配置的代理调用上游删除 API，并同步释放索引额度；临时失败的物理副本会进入 Cleanup Queue 重试。文件内容不会先下载到 S3 Center。
 
 ## 7. 服务端调用示例
 
@@ -357,7 +362,7 @@ with requests.request(request["method"], request["url"],
 
 ## 8. 浏览器和 CORS
 
-浏览器从预签名 URL 直传或下载时，请管理员在每个上游 R2 Bucket 配置相同的 CORS 策略。单文件上传至少允许 `PUT`、签名响应返回的 Header，并暴露 Multipart 所需的 `ETag`：
+浏览器从预签名 URL 直传或下载时，请管理员在每个可选的上游 Bucket 配置相同的 CORS 策略。单文件上传至少允许 `PUT`、签名响应返回的 Header，并暴露 Multipart 所需的 `ETag`：
 
 ```json
 [
@@ -389,11 +394,11 @@ with requests.request(request["method"], request["url"],
 |---|---|---|
 | 400 | `invalid_request` | 修正字段、Part 清单或过期时间 |
 | 401 | `unauthorized` | Token 缺失、错误或无所需 scope |
-| 403 | `resource_forbidden` | Bucket/对象前缀不在授权范围 |
+| 403 | `resource_forbidden` | 逻辑 Bucket、前缀或物理桶不在授权范围 |
 | 404 | `object_not_found` / `session_not_found` | 逻辑对象或会话不存在 |
 | 409 | `session_conflict` | 大小不符、状态冲突；查询会话后决定重试或重建 |
 | 410 | `session_expired` | 使用新的 Idempotency-Key 创建上传 |
-| 507 | `insufficient_capacity` | 当前所有 R2/S3 额度组均不可写（包括账号被管理员暂停），稍后重试或联系管理员恢复/扩容 |
+| 507 | `insufficient_capacity` | 授权池中的所有额度组均不可写（包括账号被管理员暂停），稍后重试或联系管理员恢复/扩容 |
 
 - 控制 API 的 5xx、网络断开可以指数退避重试；创建上传必须复用同一个 `Idempotency-Key`。
 - 上游预签名请求失败时，不要把带签名的完整 URL 写入日志；它在过期前等同临时凭据。
