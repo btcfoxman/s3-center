@@ -8,66 +8,71 @@ import sys
 import urllib.parse
 import uuid
 
-from collections import Counter
 
 
-def options(host, origin, method, headers):
-    con = http.client.HTTPSConnection(host, timeout=7)
+def family(host):
+    if not host:
+        return "relative"
+    for group, suffixes in {
+        "CF Access": ["cloudflareaccess.com"],
+        "S3 Center": ["s3-center.aiid.qzz.io", "s3-api.aiid.qzz.io"],
+        "Alibaba OSS": ["aliyuncs.com", "aliyuncs.com.cn"],
+        "Alibaba Cloud": ["aliyun.com", "alibabacloud.com", "aliyun-inc.com", "alibaba.com", "hichina.com"],
+        "Alibaba CDN": ["w.kunlunsl.com","kunlunca.com","kunlunsl.com", "alikunlun.com","kunlunsl.cn","kunlunno.com","yundunwaf.com","alicdn.com"],
+        "Google login": ["accounts.google.com"],
+        "Cloudflare": ["cloudflare.com","pages.dev", "workers.dev", "cfargotunnel.com", "cloudflare.net"],
+        "Tencent": ["tencent.com", "qcloud.com", "myqcloud.com", "dnsv1.com"],
+        "domain verification": ["west.cn", "beian.miit.gov.cn","miit.gov.cn", "myhostadmin.net"]
+    }.items():
+        if any(host==s or host.endswith("."+s) for s in suffixes):
+            return group
+    return "other"
+
+
+def analyze(host, native, origin, method):
+    path = "/__objects/cors-check-"+uuid.uuid4().hex+".png"
+    con = http.client.HTTPSConnection(host, timeout=10)
     try:
-        request = {"Origin":origin, "Access-Control-Request-Method":method}
-        if headers:
-            request["Access-Control-Request-Headers"] = ",".join(headers)
-        con.request("OPTIONS", "/__objects/cors-check-"+uuid.uuid4().hex, headers=request)
-        res = con.getresponse()
-        def fields(key):
-            return {s.strip().lower() for s in res.getheader("Access-Control-"+key, "").split(",")}
-        valid = (200 <= res.status < 300 and res.getheader("Access-Control-Allow-Origin") in ("*", origin)
-                 and method.lower() in fields("Allow-Methods")
-                 and (set(headers) <= fields("Allow-Headers") or "*" in fields("Allow-Headers")))
-        return str(res.status) + (" PASS" if valid else " BLOCK")
-    except Exception as exc:
-        return type(exc).__name__
+        headers = {"Origin":origin,"User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
+                   "Sec-Fetch-Mode":"cors","Sec-Fetch-Site":"cross-site","Sec-Fetch-Dest":"empty","Accept":"*/*"}
+        if method=="OPTIONS":
+            headers["Access-Control-Request-Method"]="GET"
+            headers["Access-Control-Request-Headers"]="range"
+        con.request(method,path,headers=headers)
+        res=con.getresponse()
+        loc=urllib.parse.urlsplit(res.getheader("Location",""))
+        name=loc.hostname
+        server=res.getheader("Server","").lower()
+        dest="same" if name==host else "bucket" if name==native else family(name)
+        known=next((x for x in ["cloudflare","aliyunoss","tengine","nginx","openresty","envoy","amazon","apache","caddy","vercel","cloudfront","microsoft","gws"] if x in server),"other")
+        hints=[x for x in ["login","oauth","callback","authorize","cdn-cgi","access","sso","auth","captcha","icp","beian","block","error","redirect","verify","waf","oss","index","domain","park","suspend","ban","deny","forbidden","warning","notfound","404","403"] if x in (loc.path+" "+(name or "")).lower()]
+        print("Inspect", method, res.status, "server", known, "ACAO",bool(res.getheader("Access-Control-Allow-Origin")),
+              "origin OSS",bool(res.getheader("x-oss-request-id")), "CF",bool(res.getheader("cf-ray")))
+        if loc.geturl():
+            print("Redirect",method, "destination",dest,"same-site",bool(name and name.split(".")[-2:]==host.split(".")[-2:]),
+                  "path", "same" if loc.path==path else "root" if loc.path in ("","/") else "other",
+                  "query",bool(loc.query),"markers", hints, "https", loc.scheme=="https")
     finally:
         con.close()
 
 
-def canonical(rule):
-    return tuple(tuple(sorted(v.lower() for v in rule.get(key) or []))
-                 for key in ["AllowedOrigins","AllowedMethods","AllowedHeaders","ExposeHeaders"])
-
-
 def check(b):
-    rules = b["rules"]
-    expected = b["shared"] + b["vendor"]
-    print("OSS audit: source=%s state=%s rules=%d global=%d vendor=%d exact-matches=%d custom-domain=%s" %
-          (b["live"], b["state"], len(rules), len(b["shared"]), len(b["vendor"]),
-           sum(canonical(r) in [canonical(x) for x in rules] for r in expected), bool(b["domain"])))
-    origins = set()
-    for i,rule in enumerate(rules):
-        allowed = rule.get("AllowedOrigins") or []
-        headers = set(s.lower() for s in rule.get("AllowedHeaders") or [])
-        exposed = set(s.lower() for s in rule.get("ExposeHeaders") or [])
-        methods = [m for m in ["GET","HEAD","PUT","POST","DELETE"] if m in rule["AllowedMethods"]]
-        print("OSS rule", i+1, "methods", methods, "origins", len(allowed), "wildcards",sum("*" in s for s in allowed),
-              "headers", sorted(headers & {"range","*","content-type","x-oss-meta-upload-id","x-amz-meta-upload-id"}),
-              "expose-etag", "etag" in exposed, "max-age", rule.get("MaxAgeSeconds"))
-        origins.update(allowed)
-    origins.update(o for r in expected for o in r["AllowedOrigins"])
+    raw = b["domain"]
+    if not raw:
+        return
+    host = urllib.parse.urlparse(raw).hostname
     native = b["bucket"]+".oss-"+b["region"]+".aliyuncs.com"
-    hosts = [("native",native)]
-    if b["domain"]:
-        hosts.append(("custom",urllib.parse.urlparse(b["domain"]).hostname))
-    cases = [("GET",[]),("GET",["range"]),("HEAD",[]),("PUT",["content-type","x-oss-meta-upload-id"]),("PUT",["content-type"]),("PUT",[])]
-    for label,host in hosts:
-        if not re.fullmatch("[a-z0-9.-]+",host) or not all(ipaddress.ip_address(row[4][0]).is_global for row in socket.getaddrinfo(host,443)):
-            raise SystemExit("Invalid destination")
-        for method,headers in cases:
-            results = Counter()
-            for origin in sorted(origins)[:12]:
-                origin = "https://cors-check.invalid" if origin == "*" else origin.replace("*","cors-check")
-                results[options(host,origin,method,headers)] += 1
-            print("Preflight",label,method,headers,dict(results))
-        print("Control unrelated origin GET",label,options(host,"https://s3c-control.invalid","GET",[]))
+    if not re.fullmatch("[a-z0-9.-]+",host) or not all(ipaddress.ip_address(row[4][0]).is_global for row in socket.getaddrinfo(host,443)):
+        raise SystemExit("Invalid destination")
+    dns=socket.gethostbyname_ex(host)[0]
+    print("DNS destination", "native" if dns==native else "no alias" if dns==host else family(dns), "configured",family(host))
+    for r in b["rules"][:1]:
+        origin = r["AllowedOrigins"][0]
+        if "*" in origin:
+            continue
+        print("Origin same as custom", urllib.parse.urlparse(origin).hostname==host)
+        for method in ["OPTIONS","HEAD"]:
+            analyze(host,native,origin,method)
 
 
 if __name__ == "__main__":
