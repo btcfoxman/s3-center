@@ -189,7 +189,7 @@ func (r *TokenRegistry) Change(ctx context.Context, in *TokenChange, buckets []s
 		if in.Policy.Pools == nil && exists {
 			in.Policy.Pools = current.Pools
 		}
-		if len(in.Policy.Pools) == 0 && (!exists || len(current.Pools) > 0) {
+		if len(in.Policy.Pools) == 0 && (!exists || in.Policy.Pools != nil) {
 			return ErrTokenPolicy
 		}
 		pools, _, err := r.Pools(ctx)

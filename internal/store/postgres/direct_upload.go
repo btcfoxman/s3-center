@@ -159,10 +159,13 @@ func (s *Store) CommitUpload(ctx context.Context, id string, actual int64, etag 
 	if err != nil {
 		return nil, err
 	}
+	if !core.Scope(ctx).Allows(u.BackendName) {
+		return nil, core.ErrOutsidePool
+	}
 	if u.Status == core.UploadCommitted {
 		return nil, nil
 	}
-	if u.Status != core.UploadURLIssued && u.Status != core.UploadReserved && u.Status != core.UploadExpired {
+	if u.Status != core.UploadURLIssued && u.Status != core.UploadReserved {
 		return nil, core.ErrUploadSessionConflict
 	}
 	// Match normal-write lock ordering (quota group before backend quota) so

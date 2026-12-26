@@ -53,3 +53,25 @@ func TestDirectUploadChangesRequireRestart(t *testing.T) {
 	}
 	t.Fatalf("direct upload token rotation was not marked non-reloadable: %v", changed)
 }
+
+func TestDirectUploadPoolValidation(t *testing.T) {
+	cfg := DirectUploadConfig{Enabled: true, Tokens: []DirectUploadToken{{Name: "app", Token: "example"}}}
+	if errs := cfg.setDefaultsAndValidate(); len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	cfg.Tokens[0].Pools = []string{}
+	if len(cfg.setDefaultsAndValidate()) == 0 {
+		t.Fatal("explicit empty pools must not grant legacy access")
+	}
+	cfg.Tokens[0].Pools = []string{"r2-only"}
+	for _, pool := range []StoragePool{
+		{ID: "r2-only", Name: "shadow", Backends: []string{"other"}},
+		{ID: "media", Name: "invalid", Providers: []string{"wrong"}},
+		{ID: "media", Name: "mixed", Providers: []string{COS}, Backends: []string{"other"}},
+	} {
+		cfg.Pools = []StoragePool{pool}
+		if len(cfg.setDefaultsAndValidate()) == 0 {
+			t.Fatal("accepted invalid pool", pool)
+		}
+	}
+}

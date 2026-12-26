@@ -3,53 +3,27 @@ package directupload
 import (
 	"context"
 	"encoding/json"
+	"slices"
+	"strings"
+
 	"github.com/afreidah/s3-orchestrator/internal/backend"
 	"github.com/afreidah/s3-orchestrator/internal/config"
 	"github.com/afreidah/s3-orchestrator/internal/store/core"
-	"regexp"
-	"slices"
-	"strings"
 )
 
 const poolKey = "direct_upload.pools.v1"
 
-var poolID = regexp.MustCompile("^[a-z0-9][a-z0-9_-]{0,62}$")
-var providers = []string{"cloudflare_r2", "aliyun_oss", "tencent_cos"}
-
-func builtins() map[string]config.StoragePool {
-	m := map[string]config.StoragePool{}
-	for i, id := range []string{"r2-only", "oss-only", "cos-only", "oss-cos", "all-clouds"} {
-		p := providers
-		if i < 3 {
-			p = providers[i : i+1]
-		} else if i == 3 {
-			p = providers[1:]
-		}
-		m[id] = config.StoragePool{ID: id, Name: []string{"R2 专用池", "OSS 专用池", "COS 专用池", "OSS + COS", "全部云存储"}[i], Providers: p}
-	}
-	return m
-}
 func (t storedToken) ownerID() string {
 	if t.Identity != "" {
 		return t.Identity
 	}
 	return tokenDigest("owner:" + t.Name + ":" + t.Digest)
 }
-func validPool(p config.StoragePool) bool {
-	if !poolID.MatchString(p.ID) || strings.TrimSpace(p.Name) == "" || (len(p.Providers) == 0) == (len(p.Backends) == 0) {
-		return false
-	}
-	for _, v := range p.Providers {
-		if !slices.Contains(providers, v) {
-			return false
-		}
-	}
-	return true
-}
+
 func (r *TokenRegistry) Pools(ctx context.Context) (map[string]config.StoragePool, string, error) {
-	m := builtins()
+	m := config.BuiltinStoragePools()
 	for _, p := range r.seeds {
-		if _, ok := m[p.ID]; ok || !validPool(p) {
+		if _, ok := m[p.ID]; ok || !p.Valid() {
 			return nil, "", ErrTokenPolicy
 		}
 		m[p.ID] = p
@@ -67,7 +41,7 @@ func (r *TokenRegistry) Pools(ctx context.Context) (map[string]config.StoragePoo
 				return nil, "", ErrTokenStore
 			}
 			for id, p := range custom {
-				if _, ok := m[id]; ok || p.ID != id || !validPool(p) {
+				if _, ok := m[id]; ok || p.ID != id || !p.Valid() {
 					return nil, "", ErrTokenStore
 				}
 				m[id] = p
@@ -76,9 +50,10 @@ func (r *TokenRegistry) Pools(ctx context.Context) (map[string]config.StoragePoo
 	}
 	return m, raw, nil
 }
+
 func (r *TokenRegistry) ReadOnlyPools() map[string]bool {
 	m := map[string]bool{}
-	for id := range builtins() {
+	for id := range config.BuiltinStoragePools() {
 		m[id] = true
 	}
 	for _, p := range r.seeds {
@@ -86,6 +61,7 @@ func (r *TokenRegistry) ReadOnlyPools() map[string]bool {
 	}
 	return m
 }
+
 func (r *TokenRegistry) ChangePool(ctx context.Context, action, revision string, p config.StoragePool) error {
 	r.edit.Lock()
 	defer r.edit.Unlock()
@@ -127,7 +103,7 @@ func (r *TokenRegistry) ChangePool(ctx context.Context, action, revision string,
 		}
 		delete(custom, p.ID)
 	case "create", "update":
-		if exists != (action == "update") || !validPool(p) {
+		if exists != (action == "update") || !p.Valid() {
 			return ErrTokenPolicy
 		}
 		for _, name := range p.Backends {
@@ -155,8 +131,13 @@ func (r *TokenRegistry) ChangePool(ctx context.Context, action, revision string,
 	}
 	return nil
 }
+
 func PoolRevision(raw string) string { return tokenDigest(raw) }
+
 func (r *TokenRegistry) Scope(ctx context.Context, t *TokenPolicy) (*core.StorageScope, error) {
+	if t.Pools != nil && len(t.Pools) == 0 {
+		return nil, ErrTokenPolicy
+	}
 	pools, _, err := r.Pools(ctx)
 	if err != nil {
 		return nil, err
@@ -190,6 +171,7 @@ func (r *TokenRegistry) Scope(ctx context.Context, t *TokenPolicy) (*core.Storag
 func SessionAllowed(s *core.StorageScope, u *core.UploadSession) bool {
 	return s == nil || s.Allows(u.BackendName) && strings.HasPrefix(u.IdempotencyKey, "pool2:"+s.Owner+":")
 }
+
 func (r *TokenRegistry) recoveryScope(ctx context.Context, u *core.UploadSession) (context.Context, bool, error) {
 	if !strings.HasPrefix(u.IdempotencyKey, "pool2:") {
 		legacy, e := r.Scope(ctx, &TokenPolicy{})

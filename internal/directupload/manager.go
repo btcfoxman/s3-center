@@ -355,8 +355,9 @@ func (m *Manager) Reap(ctx context.Context) error {
 					continue
 				}
 			}
-			m.deleteOrEnqueue(ctx, u.BackendName, u.PhysicalKey, "direct_upload_revoked", u.DeclaredBytes)
-			_ = m.store.AbortUpload(ctx, u.ID, "upload authorization expired", true)
+			if m.store.AbortUpload(ctx, u.ID, "upload authorization expired", true) == nil {
+				m.deleteOrEnqueue(ctx, u.BackendName, u.PhysicalKey, "direct_upload_revoked", u.DeclaredBytes)
+			}
 			continue
 		}
 		if u.UpstreamUploadID != "" {
@@ -384,9 +385,12 @@ func (m *Manager) Reap(ctx context.Context) error {
 			}
 		case e != nil && backend.IsNotFound(e):
 			_ = m.store.AbortUpload(ctx, u.ID, "expired before upload completed", true)
+		case e == nil:
+			if m.store.AbortUpload(ctx, u.ID, "expired upload failed verification", true) == nil {
+				m.deleteOrEnqueue(ctx, u.BackendName, u.PhysicalKey, "direct_upload_expired", u.DeclaredBytes)
+			}
 		default:
-			m.deleteOrEnqueue(ctx, u.BackendName, u.PhysicalKey, "direct_upload_expired", u.DeclaredBytes)
-			_ = m.store.AbortUpload(ctx, u.ID, "expired upload failed verification", true)
+			m.log.WarnContext(ctx, "expired upload verification deferred", "id", u.ID)
 		}
 	}
 	return nil

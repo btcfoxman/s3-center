@@ -141,4 +141,24 @@ func TestProviderRulesAndOSSOwnership(t *testing.T) {
 	if len(f["oss"].rules) != 1 || !sameRule(f["oss"].rules[0], local) {
 		t.Fatal("retired rules or changed local rules")
 	}
+
+	shared, err := svc.Policy(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	desired.AllowedHeaders = []string{"Content-Type", "X-Amz-Meta-Upload-Id"}
+	if err = svc.Change(ctx, "create", nil, desired, shared.Revision); err != nil {
+		t.Fatal(err)
+	}
+	svc.SyncFleet(ctx, false)
+	for name, marker := range map[string]string{"oss": "x-oss-meta-upload-id", "cos": "x-cos-meta-upload-id"} {
+		rules := f[name].rules
+		if len(rules) == 0 || !slices.Equal(rules[0].AllowedHeaders, append(slices.Clone(desired.AllowedHeaders), marker)) {
+			t.Fatal(name, rules)
+		}
+	}
+	shared, err = svc.Policy(ctx)
+	if err != nil || len(shared.Rules) != 1 || len(shared.Rules[0].AllowedHeaders) != 2 {
+		t.Fatal(shared, err)
+	}
 }

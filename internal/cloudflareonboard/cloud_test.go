@@ -1,11 +1,13 @@
 package cloudflareonboard
 
 import (
-	"github.com/afreidah/s3-orchestrator/internal/config"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/afreidah/s3-orchestrator/internal/config"
 )
 
 type mockCloudTransport func(*http.Request) (*http.Response, error)
@@ -19,7 +21,8 @@ func TestIsolatedCloudProvisioning(t *testing.T) {
 	} {
 		t.Run(tc.provider, func(t *testing.T) {
 			fixture := newCloudflareFixture(t)
-			backends := &fakeBackends{}
+			backends := &fakeBackends{createErr: errProvision}
+			var actions []string
 			client := &http.Client{Transport: mockCloudTransport(func(r *http.Request) (*http.Response, error) {
 				data := ""
 				ct := "application/json"
@@ -28,12 +31,14 @@ func TestIsolatedCloudProvisioning(t *testing.T) {
 					ct = "application/xml"
 					data = `<ListAllMyBucketsResult><Owner><ID>12345678</ID></Owner><Buckets><Bucket><Name>media-12345678</Name><Location>` + tc.region + `</Location></Bucket></Buckets></ListAllMyBucketsResult>`
 				case "ram.aliyuncs.com":
+					actions = append(actions, r.URL.Query().Get("Action"))
 					if r.URL.Query().Get("Action") == "CreateAccessKey" {
 						data = `{"AccessKey":{"AccessKeyId":"derived","AccessKeySecret":"derived-secret"}}`
 					} else {
 						data = "{}"
 					}
 				case "cam.tencentcloudapi.com":
+					actions = append(actions, r.Header.Get("X-TC-Action"))
 					data = `{"Response":{"Uin":12345678,"SecretId":"derived","SecretKey":"derived-secret","PolicyId":121,"RequestId":"demo"}}`
 				default:
 					t.Errorf("unexpected host %s", r.URL.Hostname())
@@ -54,7 +59,17 @@ func TestIsolatedCloudProvisioning(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			_, e = s.Complete(t.Context(), CompleteRequest{SessionID: start.Session.ID, AccountID: tc.prefix + "12345678", Bucket: "media-12345678"})
+			request := CompleteRequest{SessionID: start.Session.ID, AccountID: tc.prefix + "12345678", Bucket: "media-12345678"}
+			_, e = s.Complete(t.Context(), request)
+			expected := []string{"CreateUser", "CreatePolicy", "AttachPolicyToUser", "CreateAccessKey", "DeleteAccessKey", "DetachPolicyFromUser", "DeletePolicy", "DeleteUser"}
+			if tc.provider == config.COS {
+				expected = []string{"AddUser", "CreatePolicy", "AttachUserPolicy", "DetachUserPolicy", "DeletePolicy", "DeleteUser"}
+			}
+			if e == nil || !slices.Equal(actions, expected) {
+				t.Fatal("failed provisioning must roll back", actions, e)
+			}
+			backends.createErr = nil
+			_, e = s.Complete(t.Context(), request)
 			if e != nil {
 				t.Fatal(e)
 			}

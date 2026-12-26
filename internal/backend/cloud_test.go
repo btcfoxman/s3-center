@@ -1,11 +1,12 @@
 package backend
 
 import (
-	"github.com/afreidah/s3-orchestrator/internal/config"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/afreidah/s3-orchestrator/internal/config"
 )
 
 func TestCloudDirectSigning(t *testing.T) {
@@ -49,6 +50,9 @@ func TestCloudDirectSigning(t *testing.T) {
 					}
 					if method == "PART" && (u.Query().Get("partNumber") != "2" || u.Query().Get("uploadId") != "up+id") {
 						t.Error("bad part query")
+					}
+					if method == "PART" && provider == config.COS && u.Query().Get("q-url-param-list") != "partnumber;uploadid" {
+						t.Error("COS part signature does not cover both parameters")
 					}
 					if method != "PART" && p.Method != method {
 						t.Error("wrong method", method)

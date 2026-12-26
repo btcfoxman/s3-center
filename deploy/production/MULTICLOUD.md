@@ -60,7 +60,7 @@ direct_upload:
 ## 桶池与跨域规则
 
 - 预置池为 `r2-only`、`oss-only`、`cos-only`、`oss-cos`、`all-clouds`。厂商池自动加入该厂商的新桶，固定池绑定唯一 Backend 名称，请勿把已有 Backend 名称重用于其他物理桶。YAML 定义的池在后台只读，后台新增的池和 Token 编辑即时生效。被引用的池不可删除。
-- 多个池取并集。Scope、逻辑 Bucket、前缀和桶池必须同时满足。历史未指定池的凭据保持原有 R2 和通用 S3 范围。首次上线应先完成旧版未提交会话，再切换服务，旧版会话没有归属信息，升级后仅支持后台回收处理。已签发的 URL 可持续至原到期时间。
+- 多个池取并集。Scope、逻辑 Bucket、前缀和桶池必须同时满足。历史未指定池的凭据保持原有 R2 和通用 S3 范围。新建 Token 需要选择至少一个池，显式的空列表 `pools: []` 无效。首次上线应先完成旧版未提交会话，再切换服务，旧版会话没有归属信息，升级后仅支持后台回收处理。已签发的 URL 可持续至原到期时间。
 - 新上传仅在池内按现有容量策略调度，暂停写入不影响历史读取。空池或无容量返回 507，共享规则待验证返回 503。改池不会迁移文件。其他池已占用的同名 Key 不能覆盖。
-- 在「桶 CORS」选择所有桶、单一厂商或单桶。全局规则与厂商规则合并后同步，保留本地规则。为浏览器配置可信 Origin、所需 PUT/GET/HEAD、Content-Type、x-amz-meta-upload-id、x-oss-meta-upload-id、x-cos-meta-upload-id 以及响应头 ETag。按返回的签名请求核对其他必要 Header。不要在前端暴露长期 Token。
+- 在「桶 CORS」选择所有桶、单一厂商或单桶。全局规则与厂商规则合并后同步，保留本地规则。旧全局 PUT 规则如果明确允许 x-amz-meta-upload-id，同步到 OSS 或 COS 时会补上对应的上传标记头。为浏览器配置可信 Origin、所需 PUT/GET/HEAD、Content-Type、x-amz-meta-upload-id、x-oss-meta-upload-id、x-cos-meta-upload-id 以及响应头 ETag。按返回的签名请求核对其他必要 Header。不要在前端暴露长期 Token。
 - 接入真实业务前，使用独立测试桶和测试 Token 验证小文件 PUT、分片、完成、跨域读取、续签、删除和拒绝跨池覆盖。失败时暂停对应账号的新写入，保留读取、清理及回滚能力。

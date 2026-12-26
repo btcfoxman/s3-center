@@ -4,24 +4,31 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/afreidah/s3-orchestrator/internal/config"
-	"github.com/aliyun/alibabacloud-oss-go-sdk-v2/oss"
-	"github.com/aliyun/alibabacloud-oss-go-sdk-v2/oss/credentials"
-	"github.com/aws/aws-sdk-go-v2/service/s3/types"
-	cos "github.com/tencentyun/cos-go-sdk-v5"
 	"io"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
+
+	"github.com/afreidah/s3-orchestrator/internal/config"
+	"github.com/aliyun/alibabacloud-oss-go-sdk-v2/oss"
+	"github.com/aliyun/alibabacloud-oss-go-sdk-v2/oss/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	cos "github.com/tencentyun/cos-go-sdk-v5"
 )
 
 type Storage interface {
 	ObjectBackend
 	CheckBucket(context.Context) error
 }
+
 type cloudBackend struct {
+	// CORS writes follow a read under the bucket CORS lock. Keep the vendor-specific
+	// Vary setting, which is absent from the portable S3 rule representation.
+	ossVary                            atomic.Pointer[bool]
+	cosVary                            atomic.Pointer[string]
 	provider, bucket, identity, ak, sk string
 	client                             *http.Client
 	ali, aliControl                    *oss.Client
@@ -62,8 +69,11 @@ func NewStorage(ctx context.Context, c *config.BackendConfig) (Storage, error) {
 	}
 	return b, nil
 }
+
 func (b *cloudBackend) ProviderName() string { return b.provider }
-func (b *cloudBackend) CORSBucket() string   { return b.bucket }
+
+func (b *cloudBackend) CORSBucket() string { return b.bucket }
+
 func (b *cloudBackend) CORSIdentity() string { return b.identity }
 
 type cloudError struct {
@@ -74,7 +84,9 @@ type cloudError struct {
 func (e cloudError) Error() string {
 	return fmt.Sprintf("cloud storage HTTP %d (%s)", e.status, e.code)
 }
+
 func (e cloudError) HTTPStatusCode() int { return e.status }
+
 func cloudErr(err error) error {
 	if err == nil {
 		return nil
@@ -89,6 +101,7 @@ func cloudErr(err error) error {
 	}
 	return errors.New("cloud storage request failed")
 }
+
 func (b *cloudBackend) CheckBucket(ctx context.Context) error {
 	if b.ali != nil {
 		_, e := b.aliControl.GetBucketInfo(ctx, &oss.GetBucketInfoRequest{Bucket: &b.bucket})
@@ -97,6 +110,7 @@ func (b *cloudBackend) CheckBucket(ctx context.Context) error {
 	_, e := b.tcControl.Bucket.Head(ctx)
 	return cloudErr(e)
 }
+
 func (b *cloudBackend) sign(ctx context.Context, method, key, ct, upload string, part int, meta map[string]string, ttl time.Duration) (*PresignedRequest, error) {
 	h := http.Header{}
 	if ct != "" {
@@ -146,18 +160,23 @@ func (b *cloudBackend) sign(ctx context.Context, method, key, ct, upload string,
 	}
 	return out, nil
 }
+
 func (b *cloudBackend) PresignGetObject(ctx context.Context, k string, t time.Duration) (*PresignedRequest, error) {
 	return b.sign(ctx, "GET", k, "", "", 0, nil, t)
 }
+
 func (b *cloudBackend) PresignHeadObject(ctx context.Context, k string, t time.Duration) (*PresignedRequest, error) {
 	return b.sign(ctx, "HEAD", k, "", "", 0, nil, t)
 }
+
 func (b *cloudBackend) PresignPutObject(ctx context.Context, k, ct, id string, t time.Duration) (*PresignedRequest, error) {
 	return b.sign(ctx, "PUT", k, ct, "", 0, map[string]string{"upload-id": id}, t)
 }
+
 func (b *cloudBackend) PresignUploadPart(ctx context.Context, k, id string, n int, t time.Duration) (*PresignedRequest, error) {
 	return b.sign(ctx, "PUT", k, "", id, n, nil, t)
 }
+
 func (b *cloudBackend) do(ctx context.Context, method, k, ct, rng string, body io.Reader, size int64, meta map[string]string) (*http.Response, error) {
 	p, e := b.sign(ctx, method, k, ct, "", 0, meta, 5*time.Minute)
 	if e != nil {
@@ -182,6 +201,7 @@ func (b *cloudBackend) do(ctx context.Context, method, k, ct, rng string, body i
 	}
 	return r, nil
 }
+
 func (b *cloudBackend) PutObject(ctx context.Context, k string, body io.Reader, size int64, ct string, meta map[string]string) (string, error) {
 	r, e := b.do(ctx, "PUT", k, ct, "", body, size, meta)
 	if e != nil {
@@ -190,6 +210,7 @@ func (b *cloudBackend) PutObject(ctx context.Context, k string, body io.Reader, 
 	r.Body.Close()
 	return r.Header.Get("ETag"), nil
 }
+
 func (b *cloudBackend) get(ctx context.Context, method, k, rng string) (*GetObjectResult, error) {
 	r, e := b.do(ctx, method, k, "", rng, nil, 0, nil)
 	if e != nil {
@@ -207,9 +228,11 @@ func (b *cloudBackend) get(ctx context.Context, method, k, rng string) (*GetObje
 	}
 	return &GetObjectResult{Body: r.Body, Size: r.ContentLength, ContentRange: h.Get("Content-Range"), ContentType: h.Get("Content-Type"), ETag: h.Get("ETag"), LastModified: lm, Metadata: meta}, nil
 }
+
 func (b *cloudBackend) GetObject(ctx context.Context, k, rng string) (*GetObjectResult, error) {
 	return b.get(ctx, "GET", k, rng)
 }
+
 func (b *cloudBackend) HeadObject(ctx context.Context, k string) (*HeadObjectResult, error) {
 	r, e := b.get(ctx, "HEAD", k, "")
 	if e != nil {
@@ -218,6 +241,7 @@ func (b *cloudBackend) HeadObject(ctx context.Context, k string) (*HeadObjectRes
 	r.Body.Close()
 	return &HeadObjectResult{Size: r.Size, ContentType: r.ContentType, ETag: r.ETag, LastModified: r.LastModified, Metadata: r.Metadata}, nil
 }
+
 func (b *cloudBackend) DeleteObject(ctx context.Context, k string) error {
 	if b.ali != nil {
 		_, e := b.ali.DeleteObject(ctx, &oss.DeleteObjectRequest{Bucket: &b.bucket, Key: &k})
@@ -226,6 +250,7 @@ func (b *cloudBackend) DeleteObject(ctx context.Context, k string) error {
 	_, e := b.tc.Object.Delete(ctx, k)
 	return cloudErr(e)
 }
+
 func (b *cloudBackend) CreateMultipartObject(ctx context.Context, k, ct, id string) (string, error) {
 	if b.ali != nil {
 		q := &oss.InitiateMultipartUploadRequest{Bucket: &b.bucket, Key: &k, Metadata: map[string]string{"upload-id": id}}
@@ -246,6 +271,7 @@ func (b *cloudBackend) CreateMultipartObject(ctx context.Context, k, ct, id stri
 	}
 	return v.UploadID, nil
 }
+
 func (b *cloudBackend) CompleteMultipartObject(ctx context.Context, k, id string, parts []CompletedPart) (string, error) {
 	if b.ali != nil {
 		body := &oss.CompleteMultipartUpload{}
@@ -268,6 +294,7 @@ func (b *cloudBackend) CompleteMultipartObject(ctx context.Context, k, id string
 	}
 	return v.ETag, nil
 }
+
 func (b *cloudBackend) AbortMultipartObject(ctx context.Context, k, id string) error {
 	if b.ali != nil {
 		_, e := b.ali.AbortMultipartUpload(ctx, &oss.AbortMultipartUploadRequest{Bucket: &b.bucket, Key: &k, UploadId: &id})
@@ -276,6 +303,7 @@ func (b *cloudBackend) AbortMultipartObject(ctx context.Context, k, id string) e
 	_, e := b.tc.Object.AbortMultipartUpload(ctx, k, id)
 	return cloudErr(e)
 }
+
 func corsCloudError(e error) error {
 	err := cloudErr(e)
 	if ce, ok := err.(cloudError); ok && ce.status == 403 {
@@ -283,17 +311,25 @@ func corsCloudError(e error) error {
 	}
 	return err
 }
+
+func missingCORS(err error) bool {
+	e, ok := cloudErr(err).(cloudError)
+	return ok && e.status == 404 && (strings.EqualFold(e.code, "NoSuchCORSConfiguration") || strings.EqualFold(e.code, "NoSuchCors"))
+}
+
 func (b *cloudBackend) ReadCORS(ctx context.Context, _ string) ([]types.CORSRule, error) {
 	out := []types.CORSRule{}
 	if b.ali != nil {
 		v, e := b.aliControl.GetBucketCors(ctx, &oss.GetBucketCorsRequest{Bucket: &b.bucket})
 		if e != nil {
-			if IsNotFound(cloudErr(e)) {
+			if missingCORS(e) {
+				b.ossVary.Store(nil)
 				return out, nil
 			}
 			return nil, corsCloudError(e)
 		}
 		if v.CORSConfiguration != nil {
+			b.ossVary.Store(v.CORSConfiguration.ResponseVary)
 			for _, r := range v.CORSConfiguration.CORSRules {
 				age := int32(oss.ToInt64(r.MaxAgeSeconds))
 				out = append(out, types.CORSRule{AllowedOrigins: r.AllowedOrigins, AllowedMethods: r.AllowedMethods, AllowedHeaders: r.AllowedHeaders, ExposeHeaders: r.ExposeHeaders, MaxAgeSeconds: &age})
@@ -302,11 +338,13 @@ func (b *cloudBackend) ReadCORS(ctx context.Context, _ string) ([]types.CORSRule
 	} else {
 		v, _, e := b.tcControl.Bucket.GetCORS(ctx)
 		if e != nil {
-			if IsNotFound(cloudErr(e)) {
+			if missingCORS(e) {
+				b.cosVary.Store(nil)
 				return out, nil
 			}
 			return nil, corsCloudError(e)
 		}
+		b.cosVary.Store(&v.ResponseVary)
 		for _, r := range v.Rules {
 			age := int32(r.MaxAgeSeconds)
 			x := types.CORSRule{AllowedOrigins: r.AllowedOrigins, AllowedMethods: r.AllowedMethods, AllowedHeaders: r.AllowedHeaders, ExposeHeaders: r.ExposeHeaders, MaxAgeSeconds: &age}
@@ -318,6 +356,7 @@ func (b *cloudBackend) ReadCORS(ctx context.Context, _ string) ([]types.CORSRule
 	}
 	return out, nil
 }
+
 func (b *cloudBackend) WriteCORS(ctx context.Context, _ string, rules []types.CORSRule) error {
 	if b.ali != nil {
 		if len(rules) == 0 {
@@ -327,7 +366,7 @@ func (b *cloudBackend) WriteCORS(ctx context.Context, _ string, rules []types.CO
 		if len(rules) > 20 {
 			return errors.New("OSS CORS 规则超过 20 条")
 		}
-		cfg := &oss.CORSConfiguration{}
+		cfg := &oss.CORSConfiguration{ResponseVary: b.ossVary.Load()}
 		for _, r := range rules {
 			age := int64(ageValue(r.MaxAgeSeconds))
 			cfg.CORSRules = append(cfg.CORSRules, oss.CORSRule{AllowedOrigins: r.AllowedOrigins, AllowedMethods: r.AllowedMethods, AllowedHeaders: r.AllowedHeaders, ExposeHeaders: r.ExposeHeaders, MaxAgeSeconds: &age})
@@ -340,6 +379,9 @@ func (b *cloudBackend) WriteCORS(ctx context.Context, _ string, rules []types.CO
 		return corsCloudError(e)
 	}
 	q := &cos.BucketPutCORSOptions{}
+	if vary := b.cosVary.Load(); vary != nil {
+		q.ResponseVary = *vary
+	}
 	for _, r := range rules {
 		q.Rules = append(q.Rules, cos.BucketCORSRule{ID: oss.ToString(r.ID), AllowedOrigins: r.AllowedOrigins, AllowedMethods: r.AllowedMethods, AllowedHeaders: r.AllowedHeaders, ExposeHeaders: r.ExposeHeaders, MaxAgeSeconds: int(ageValue(r.MaxAgeSeconds))})
 	}

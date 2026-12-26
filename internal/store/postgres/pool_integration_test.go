@@ -4,8 +4,9 @@ package postgres
 
 import (
 	"errors"
-	"github.com/afreidah/s3-orchestrator/internal/store/core"
 	"testing"
+
+	"github.com/afreidah/s3-orchestrator/internal/store/core"
 )
 
 func TestPoolVisibilityBeforePagination(t *testing.T) {

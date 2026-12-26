@@ -35,13 +35,38 @@ func (s *Service) Effective(ctx context.Context, t Target) (Policy, error) {
 	if e != nil || provider(t) == "" {
 		return p, e
 	}
-	local, e := s.ForProvider(provider(t)).Policy(ctx)
+	return s.withProvider(ctx, p, provider(t))
+}
+
+func (s *Service) withProvider(ctx context.Context, base Policy, vendor string) (Policy, error) {
+	if vendor == "" {
+		return base, nil
+	}
+	p := base
+	local, e := s.ForProvider(vendor).Policy(ctx)
 	if e != nil {
 		return p, e
 	}
+	// Shared rules created by R2-only releases may name just the S3 upload marker.
+	// Adapt the equivalent vendor header without changing stored or bucket-local rules.
+	if vendor == "aliyun_oss" || vendor == "tencent_cos" {
+		marker := "x-oss-meta-upload-id"
+		if vendor == "tencent_cos" {
+			marker = "x-cos-meta-upload-id"
+		}
+		p.Rules = slices.Clone(base.Rules)
+		for i, rule := range p.Rules {
+			has := func(name string) bool {
+				return slices.ContainsFunc(rule.AllowedHeaders, func(h string) bool { return strings.EqualFold(h, name) })
+			}
+			if slices.Contains(rule.AllowedMethods, "PUT") && has("x-amz-meta-upload-id") && !has("*") && !has(marker) {
+				p.Rules[i].AllowedHeaders = append(slices.Clone(rule.AllowedHeaders), marker)
+			}
+		}
+	}
 	if len(local.Rules)+len(local.Retired) > 0 {
-		p.Rules = append(p.Rules, local.Rules...)
-		p.Retired = append(p.Retired, local.Retired...)
+		p.Rules = slices.Concat(p.Rules, local.Rules)
+		p.Retired = slices.Concat(p.Retired, local.Retired)
 		p.Revision += "." + local.Revision
 	}
 	return p, nil
@@ -306,6 +331,7 @@ func (s *Service) Eligible(ctx context.Context, candidates []string) ([]string, 
 	if err != nil {
 		return nil, err
 	}
+	byProvider := map[string]Policy{"": base}
 	eligible := make([]string, 0, len(candidates))
 	for _, name := range candidates {
 		be, err := s.Fleet.GetBackend(name)
@@ -319,9 +345,14 @@ func (s *Service) Eligible(ctx context.Context, candidates []string) ([]string, 
 			}
 			continue
 		}
-		p, e := s.Effective(ctx, t)
-		if e != nil {
-			return nil, e
+		vendor := provider(t)
+		p, found := byProvider[vendor]
+		if !found {
+			p, err = s.withProvider(ctx, base, vendor)
+			if err != nil {
+				return nil, err
+			}
+			byProvider[vendor] = p
 		}
 		if len(p.Rules) == 0 {
 			eligible = append(eligible, name)

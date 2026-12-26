@@ -207,7 +207,7 @@
   };
 
   if (!tokenTab) return;
-  let catalog, editing;
+  let catalog, editing, legacyToken;
   function choices(id,items,selected) {
     const field=el(id);
     field.querySelectorAll('label').forEach(n=>n.remove());
@@ -258,8 +258,11 @@
     run(()=>refreshPools({action:editing?'update':'create',revision:catalog.revision,pool}));
   };
   el('ss-token-pools').onchange=()=>{
-    const names=new Set(values('ss-token-pools').flatMap(id=>members(catalog.pools[id]).map(b=>b.bucket+' ('+b.name+')')));
-    el('ss-token-preview').textContent='授权物理桶 · '+([...names].join('，')||'无匹配桶');
+    const selected=values('ss-token-pools');
+    const original=legacyToken && !selected.length;
+    const buckets=original ? (catalog.backends||[]).filter(b=>!['aliyun_oss','tencent_cos'].includes(b.provider)) : selected.flatMap(id=>members(catalog.pools[id]));
+    const names=new Set(buckets.map(b=>b.bucket+' ('+b.name+')'));
+    el('ss-token-preview').textContent=(original?'未选池，保留原有 R2 和 S3 · ':'授权物理桶 · ')+([...names].join('，')||'无匹配桶');
   };
   function renderTokens(result) {
     tokens = result;
@@ -291,6 +294,7 @@
   }
   function editToken(policy) {
     originalName = policy?.name ?? null;
+    legacyToken = !!policy && !policy.pools?.length;
     if (!policy) clearSelection('ss-token-list');
     el('ss-token-form').hidden = false;
     el('ss-token-heading').textContent = policy ? '编辑 Token' : '新增 Token';
@@ -301,7 +305,7 @@
     el('ss-prefixes').value = (policy?.prefixes || []).join('\n');
     check('ss-scopes', policy?.scopes);
     check('ss-buckets', policy?.buckets);
-    choices('ss-token-pools',Object.values(catalog.pools).map(p=>[p.id,p.name]),policy?.pools|| (policy?['r2-only']:[]));
+    choices('ss-token-pools',Object.values(catalog.pools).map(p=>[p.id,p.name]),policy?.pools||[]);
     el('ss-token-pools').onchange();
     el('ss-token-delete').hidden = !policy;
     el('ss-name').focus();
@@ -327,8 +331,9 @@
   }
   el('ss-token-form').onsubmit = event => {
     event.preventDefault();
-    if(!values('ss-token-pools').length)return message('请选择物理桶池',true);
-    const policy = {pools:values('ss-token-pools'),name:el('ss-name').value.trim(), scopes:values('ss-scopes'), buckets:values('ss-buckets'), prefixes:lines(el('ss-prefixes').value)};
+    const pools=values('ss-token-pools');
+    if(!legacyToken && !pools.length)return message('请选择物理桶池',true);
+    const policy = {pools:pools.length?pools:undefined,name:el('ss-name').value.trim(), scopes:values('ss-scopes'), buckets:values('ss-buckets'), prefixes:lines(el('ss-prefixes').value)};
     run(() => saveToken(originalName === null ? 'create' : 'update',policy));
   };
   el('ss-token-delete').onclick = () => {

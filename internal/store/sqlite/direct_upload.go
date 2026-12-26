@@ -150,10 +150,13 @@ func (s *Store) CommitUpload(ctx context.Context, id string, actual int64, etag 
 		if err != nil {
 			return err
 		}
+		if !core.Scope(ctx).Allows(u.BackendName) {
+			return core.ErrOutsidePool
+		}
 		if u.Status == core.UploadCommitted {
 			return nil
 		}
-		if u.Status != core.UploadURLIssued && u.Status != core.UploadReserved && u.Status != core.UploadExpired {
+		if u.Status != core.UploadURLIssued && u.Status != core.UploadReserved {
 			return core.ErrUploadSessionConflict
 		}
 		if actual != u.DeclaredBytes {

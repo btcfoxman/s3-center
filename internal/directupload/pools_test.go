@@ -2,12 +2,13 @@ package directupload
 
 import (
 	"errors"
-	"github.com/afreidah/s3-orchestrator/internal/backend"
-	"github.com/afreidah/s3-orchestrator/internal/config"
-	"github.com/afreidah/s3-orchestrator/internal/store/core"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/afreidah/s3-orchestrator/internal/backend"
+	"github.com/afreidah/s3-orchestrator/internal/config"
+	"github.com/afreidah/s3-orchestrator/internal/store/core"
 )
 
 type namedFake struct {
@@ -16,6 +17,7 @@ type namedFake struct {
 }
 
 func (f namedFake) ProviderName() string { return f.provider }
+
 func TestPoolBoundaries(t *testing.T) {
 	m, s, f := newManagerFixture(t)
 	ctx := t.Context()
@@ -59,6 +61,9 @@ func TestPoolBoundaries(t *testing.T) {
 	if _, e = m.PresignMultipartPart(b, x.Session.ID, 1); !errors.Is(e, core.ErrUploadSessionNotFound) {
 		t.Fatal("cross-pool part", e)
 	}
+	if _, e = s.CommitUpload(b, x.Session.ID, 1, "etag"); !errors.Is(e, core.ErrOutsidePool) {
+		t.Fatal("commit outside pool", e)
+	}
 	if _, e = s.CommitUpload(a, x.Session.ID, 1, "etag"); e != nil {
 		t.Fatal(e)
 	}
@@ -82,5 +87,65 @@ func TestPoolBoundaries(t *testing.T) {
 	}
 	if _, allowed, e := m.Tokens.recoveryScope(ctx, y.Session); allowed || e != nil {
 		t.Fatal("revoked session", e)
+	}
+	if e = s.AbortUpload(ctx, y.Session.ID, "expired", true); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.CommitUpload(b, y.Session.ID, 1, "etag"); !errors.Is(e, core.ErrUploadSessionConflict) {
+		t.Fatal("late commit", e)
+	}
+}
+
+func TestPoolChangesRecheckSessionAccess(t *testing.T) {
+	m, _, _ := newManagerFixture(t)
+	ctx := t.Context()
+	pool := config.StoragePool{ID: "team", Name: "Team", Backends: []string{"r2-one"}}
+	if err := m.Tokens.ChangePool(ctx, "create", PoolRevision(""), pool); err != nil {
+		t.Fatal(err)
+	}
+	_, rev, err := m.Tokens.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := &TokenChange{Action: "create", Revision: rev, Secret: "token-for-a-test-of-pool-changes", Policy: TokenPolicy{Name: "app", Scopes: []string{"uploads:write"}, Pools: []string{pool.ID}}}
+	if err = m.Tokens.Change(ctx, change, nil); err != nil {
+		t.Fatal(err)
+	}
+	policy, err := m.Tokens.Authenticate(ctx, change.Secret, "uploads:write")
+	if err != nil || policy == nil {
+		t.Fatal("authentication failed", err)
+	}
+	scope, err := m.Tokens.Scope(ctx, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upload, err := m.Create(core.WithScope(ctx, scope), CreateRequest{Bucket: "assets", Key: "photo", IdempotencyKey: "first", Size: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, e := m.Tokens.recoveryScope(ctx, upload.Session); !ok || e != nil {
+		t.Fatal("active session denied", e)
+	}
+	_, raw, err := m.Tokens.Pools(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = m.Tokens.ChangePool(ctx, "delete", PoolRevision(raw), pool); !errors.Is(err, ErrTokenConflict) {
+		t.Fatal("deleted pool in use", err)
+	}
+	pool.Backends = nil
+	pool.Providers = []string{config.COS}
+	if err = m.Tokens.ChangePool(ctx, "update", PoolRevision(raw), pool); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, e := m.Tokens.recoveryScope(ctx, upload.Session); ok || e != nil {
+		t.Fatal("recovery ignored pool update", e)
+	}
+	scope, err = m.Tokens.Scope(ctx, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = m.Get(core.WithScope(ctx, scope), upload.Session.ID); !errors.Is(err, core.ErrUploadSessionNotFound) {
+		t.Fatal("session visible after narrowing pool", err)
 	}
 }

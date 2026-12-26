@@ -2,10 +2,11 @@ package ui
 
 import (
 	"bytes"
-	"github.com/afreidah/s3-orchestrator/internal/proxy/dashboard"
-	"github.com/afreidah/s3-orchestrator/internal/store/core"
 	"os"
 	"testing"
+
+	"github.com/afreidah/s3-orchestrator/internal/proxy/dashboard"
+	"github.com/afreidah/s3-orchestrator/internal/store/core"
 )
 
 func TestStorageCloudDashboard(t *testing.T) {

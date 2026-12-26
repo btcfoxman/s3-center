@@ -56,6 +56,7 @@ func (s *Service) discoverCloudLocked(ctx context.Context, item *session, raw st
 	delete(s.reportTokens, item.ReportToken)
 	return nil
 }
+
 func discover(ctx context.Context, h *http.Client, provider string, g cloudGrant) (Account, error) {
 	var a Account
 	if provider == config.OSS {
@@ -116,6 +117,7 @@ func discover(ctx context.Context, h *http.Client, provider string, g cloudGrant
 type rollback []func() error
 
 func (r *rollback) add(f func() error) { *r = append(*r, f) }
+
 func (r rollback) undo() error {
 	var e error
 	for i := len(r) - 1; i >= 0; i-- {
@@ -243,6 +245,7 @@ func grantRAM(ctx context.Context, h *http.Client, g cloudGrant, user, uid strin
 	}
 	return
 }
+
 func grantCAM(ctx context.Context, h *http.Client, g cloudGrant, user, appid string, b Bucket, undo *rollback) (cloudGrant, error) {
 	client, e := cam.NewClient(common.NewTokenCredential(g.ID, g.Secret, g.Token), "", profile.NewClientProfile())
 	if e != nil {

@@ -2,6 +2,8 @@ package config
 
 import (
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -35,6 +37,32 @@ type StoragePool struct {
 	Name      string   `json:"name" yaml:"name"`
 	Providers []string `json:"providers" yaml:"providers"`
 	Backends  []string `json:"backends" yaml:"backends"`
+}
+
+var poolID = regexp.MustCompile("^[a-z0-9][a-z0-9_-]{0,62}$")
+
+const r2Provider = "cloudflare_r2"
+
+func BuiltinStoragePools() map[string]StoragePool {
+	return map[string]StoragePool{
+		"r2-only":    {ID: "r2-only", Name: "R2 专用池", Providers: []string{r2Provider}},
+		"oss-only":   {ID: "oss-only", Name: "OSS 专用池", Providers: []string{OSS}},
+		"cos-only":   {ID: "cos-only", Name: "COS 专用池", Providers: []string{COS}},
+		"oss-cos":    {ID: "oss-cos", Name: "OSS + COS", Providers: []string{OSS, COS}},
+		"all-clouds": {ID: "all-clouds", Name: "全部云存储", Providers: []string{r2Provider, OSS, COS}},
+	}
+}
+
+func (p StoragePool) Valid() bool {
+	if !poolID.MatchString(p.ID) || strings.TrimSpace(p.Name) == "" || (len(p.Providers) == 0) == (len(p.Backends) == 0) {
+		return false
+	}
+	for _, v := range p.Providers {
+		if v != r2Provider && v != OSS && v != COS {
+			return false
+		}
+	}
+	return !slices.ContainsFunc(p.Backends, func(name string) bool { return strings.TrimSpace(name) == "" })
 }
 
 type DirectUploadToken struct {
@@ -79,9 +107,24 @@ func (c *DirectUploadConfig) setDefaultsAndValidate() []error {
 	if len(c.Tokens) == 0 {
 		errs = append(errs, fmt.Errorf("direct_upload.tokens requires at least one token"))
 	}
+	pools := BuiltinStoragePools()
+	for i, pool := range c.Pools {
+		if _, exists := pools[pool.ID]; exists || !pool.Valid() {
+			errs = append(errs, fmt.Errorf("direct_upload.pools[%d] is invalid or duplicated", i))
+		}
+		pools[pool.ID] = pool
+	}
 	seen := make(map[string]struct{}, len(c.Tokens))
 	seenValues := make(map[string]struct{}, len(c.Tokens))
 	for i, tok := range c.Tokens {
+		if tok.Pools != nil && len(tok.Pools) == 0 {
+			errs = append(errs, fmt.Errorf("direct_upload.tokens[%d].pools must not be empty", i))
+		}
+		for _, id := range tok.Pools {
+			if !poolID.MatchString(id) {
+				errs = append(errs, fmt.Errorf("direct_upload.tokens[%d] has invalid pool ID", i))
+			}
+		}
 		if strings.TrimSpace(tok.Name) == "" || strings.TrimSpace(tok.Token) == "" {
 			errs = append(errs, fmt.Errorf("direct_upload.tokens[%d] requires name and token", i))
 		}
