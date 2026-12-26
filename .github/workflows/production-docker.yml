@@ -24,5 +24,6 @@ jobs:
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -p "${DEPLOY_PORT:-22}" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
-          ssh -i ~/.ssh/deploy_key -p "${DEPLOY_PORT:-22}" "$DEPLOY_USER@$DEPLOY_HOST" \
-            "python3 - '$DEPLOY_PATH' '$DEPLOY_SERVICE'" < deploy/production/read-oss.py | python3 deploy/production/probe-oss.py
+          { cat deploy/production/read-oss.py; echo; cat deploy/production/probe-oss.py; } |
+            ssh -i ~/.ssh/deploy_key -p "${DEPLOY_PORT:-22}" "$DEPLOY_USER@$DEPLOY_HOST" \
+              "python3 - '$DEPLOY_PATH' '$DEPLOY_SERVICE'"

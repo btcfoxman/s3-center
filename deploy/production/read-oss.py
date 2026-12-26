@@ -55,11 +55,4 @@ def main():
         state = next((t["state"] for t in vendor["targets"] if t["name"] == b["name"]), "unknown")
         result.append(dict(bucket=b["bucket"], region=b["region"], domain=b["custom_domain"], state=state,
                            live=live["source"], rules=live["rules"], shared=shared["rules"], vendor=vendor["rules"]))
-    print(json.dumps(result))
-
-
-if __name__ == "__main__":
-    try:
-        main()
-    except Exception as exc:
-        raise SystemExit(type(exc).__name__) from None
+    return result

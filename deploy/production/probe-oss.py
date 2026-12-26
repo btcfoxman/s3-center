@@ -30,15 +30,16 @@ def family(host):
 
 
 def analyze(host, native, origin, method):
+    originhost = urllib.parse.urlparse(origin).hostname
     path = "/__objects/cors-check-"+uuid.uuid4().hex+".png"
     con = http.client.HTTPSConnection(host, timeout=10)
     try:
         headers = {"Origin":origin,"User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
                    "Sec-Fetch-Mode":"cors","Sec-Fetch-Site":"cross-site","Sec-Fetch-Dest":"empty","Accept":"*/*"}
-        if method=="OPTIONS":
-            headers["Access-Control-Request-Method"]="GET"
-            headers["Access-Control-Request-Headers"]="range"
-        con.request(method,path,headers=headers)
+        if method in ("OPTIONS","PUT-OPTIONS"):
+            headers["Access-Control-Request-Method"]="GET" if method=="OPTIONS" else "PUT"
+            headers["Access-Control-Request-Headers"]="range" if method=="OPTIONS" else "content-type,x-oss-meta-upload-id"
+        con.request("OPTIONS" if method.endswith("OPTIONS") else "HEAD",path,headers=headers)
         res=con.getresponse()
         loc=urllib.parse.urlsplit(res.getheader("Location",""))
         name=loc.hostname
@@ -49,9 +50,11 @@ def analyze(host, native, origin, method):
         print("Inspect", method, res.status, "server", known, "ACAO",bool(res.getheader("Access-Control-Allow-Origin")),
               "origin OSS",bool(res.getheader("x-oss-request-id")), "CF",bool(res.getheader("cf-ray")))
         if loc.geturl():
-            print("Redirect",method, "destination",dest,"same-site",bool(name and name.split(".")[-2:]==host.split(".")[-2:]),
+            print("Redirect",method, "destination",dest,"target-is-origin",name==originhost,"same-site",bool(name and name.split(".")[-2:]==host.split(".")[-2:]),
                   "path", "same" if loc.path==path else "root" if loc.path in ("","/") else "other",
                   "query",bool(loc.query),"markers", hints, "https", loc.scheme=="https")
+    except Exception as exc:
+        print("Inspect",method,type(exc).__name__)
     finally:
         con.close()
 
@@ -71,13 +74,13 @@ def check(b):
         if "*" in origin:
             continue
         print("Origin same as custom", urllib.parse.urlparse(origin).hostname==host)
-        for method in ["OPTIONS","HEAD"]:
+        for method in ["OPTIONS","HEAD","PUT-OPTIONS"]:
             analyze(host,native,origin,method)
 
 
 if __name__ == "__main__":
     try:
-        buckets = json.load(sys.stdin)
+        buckets = main()
         print("OSS buckets:",len(buckets))
         for bucket in buckets:
             check(bucket)
