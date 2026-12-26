@@ -65,7 +65,12 @@ def check(b):
                 origin = "https://cors-check.invalid" if origin == "*" else origin.replace("*","cors-check")
                 results[options(host,origin,method,headers)] += 1
             print("Preflight",label,method,headers,dict(results))
-        print("Control unrelated origin PUT", label, options(host,"https://s3c-control.invalid","PUT",["content-type","x-oss-meta-upload-id"]))
+            if results["200 PASS"] != len(origins):
+                raise SystemExit("Preflight failed")
+        control = options(host,"https://s3c-control.invalid","PUT",["content-type","x-oss-meta-upload-id"])
+        print("Control unrelated origin PUT", label, control)
+        if control != "403 BLOCK":
+            raise SystemExit("Unexpected control response")
 
 
 if __name__ == "__main__":

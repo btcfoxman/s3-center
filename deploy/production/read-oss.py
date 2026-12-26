@@ -1,4 +1,4 @@
-"""Add a local upload rule without changing the global policy or the R2 buckets."""
+"""Switch one OSS bucket only after a successful native signed transfer."""
 import http.client
 import json
 import subprocess
@@ -67,17 +67,27 @@ def main():
             continue
         live = api("bucket-cors", b["name"])
         require(live["source"]=="live" and live.get("revision"),"Live CORS unavailable")
-        if not any(same(r) for r in live["rules"]):
-            require(len(live["rules"])==1 and set(live["rules"][0]["AllowedMethods"])=={"HEAD","GET"}
-                    and live["rules"][0]["AllowedOrigins"]==origin, "Unexpected existing CORS policy")
-            previous = live["rules"][0]
-            data = dict(backend=b["name"], action="create", revision=live["revision"], rule=upload)
-            status,_,_ = request("POST","/ui/api/bucket-cors",json.dumps(data),auth)
-            require(status in (200,204), "OSS rule update HTTP %d" % status)
-            live = api("bucket-cors",b["name"])
-            require(previous in live["rules"],"Original rule missing")
-        require(live["source"]=="live" and any(same(r) for r in live["rules"]), "PUT rule missing after write")
+        require(any(same(r) for r in live["rules"]), "Expected PUT rule missing")
         require(api("bucket-cors","@all")["revision"]==shared["revision"],"Global CORS changed")
+        if b["custom_domain"]:
+            data = dict(backend=b["name"],expected_domain=b["custom_domain"],origin=origin[0])
+            status,_,raw = request("POST","/ui/api/oss-native-endpoint",json.dumps(data),auth)
+            if status != 204:
+                message = str(json.loads(raw).get("error","")) if raw.startswith(b"{") else ""
+                markers = [x for x in ["PublicEndpointForbidden","AccessDenied","SignatureDoesNotMatch",
+                    "InvalidAccessKeyId","RequestTimeTooSkewed","NoSuchBucket","cloud storage HTTP 403",
+                    "cloud storage HTTP 400","cloud storage HTTP 404","cloud storage HTTP 301","cloud storage HTTP 302",
+                    "PUT","GET","HEAD","cleanup","CORS","ETag","marker","range","origin","changed","unavailable",
+                    "failed","verification","expected","S3","timeout","context","database","backend","validate","proxy"] if x in message]
+                raise SystemExit(f"Native switch HTTP {status} {markers}")
+            print("Native switch signed PUT, exposed ETag, HEAD metadata, GET range and cleanup passed",file=sys.stderr)
+        after=api("bucket-pools")
+        require(after["tokens"] == catalog["tokens"] and after["pools"] == catalog["pools"],"Token or pool state changed")
+        b=next(v for v in after["backends"] if v["name"]==b["name"])
+        require(b["custom_domain"]=="", "Native endpoint is not active")
+        print("Native endpoint confirmed, token policies and pools unchanged",file=sys.stderr)
+        current = api("bucket-cors",b["name"])
+        require(current["source"]=="live" and current["rules"]==live["rules"],"OSS CORS rules changed")
         state = next((t["state"] for t in vendor["targets"] if t["name"] == b["name"]), "unknown")
         result.append(dict(bucket=b["bucket"], region=b["region"], domain=b["custom_domain"], state=state,
                            live=live["source"], rules=live["rules"], shared=shared["rules"], vendor=vendor["rules"]))
