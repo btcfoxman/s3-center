@@ -129,6 +129,28 @@
   const oauthWarning = document.getElementById('oauth-warning-percent');
   const oauthWarningOutput = document.getElementById('oauth-warning-output');
   const oauthCompleteButton = document.getElementById('oauth-complete');
+  const ossMode = document.getElementById('oss-mode');
+  const ossModeRow = document.getElementById('oss-mode-row');
+  const keyNote = document.getElementById('oauth-key-note');
+  function describeKeyMode() {
+    const saving = !ossModeRow.hidden && ossMode.value === 'existing';
+    const choose = !ossModeRow.hidden && !ossMode.value;
+    keyNote.querySelector('b').textContent = choose ? '按密钥权限选择' : saving ? '加密保存已有密钥' : '创建桶级身份';
+    keyNote.querySelector('span').textContent = choose
+      ? '只有 OSS 权限时请选择已有密钥。创建新身份需要管理 RAM 用户、策略和密钥的权限。'
+      : saving
+        ? '仅接入所选桶。密钥自身的云端权限不会缩小，请使用仅授权目标桶的 RAM 用户长期密钥。接入后请保留该密钥。'
+        : 'R2 自动撤销引导 Token。OSS / COS 仅用于引导的长期密钥请在完成或放弃后撤销。';
+    oauthCompleteButton.textContent = choose ? '确认接入' : saving ? '保存密钥并接入' : '创建桶级凭据并接入';
+  }
+  function offerOSSKey(enabled) {
+    ossModeRow.hidden = !enabled;
+    ossMode.disabled = !enabled;
+    ossMode.required = enabled;
+    ossMode.value = '';
+    describeKeyMode();
+  }
+  if (ossMode) ossMode.addEventListener('change', describeKeyMode);
   let oauthSessionID = '';
   let connectorURL = '';
   let discoveredAccounts = [];
@@ -138,7 +160,7 @@
     oauthLaunchButton.addEventListener('click', function () {
       if (!connectorURL) return;
       window.location.href = connectorURL;
-      setStatus(oauthStatus, 'checking', '已请求启动 Connector 2.2，等待专用 Chrome 出口验证…');
+      setStatus(oauthStatus, 'checking', '已请求启动 Connector，等待专用 Chrome 出口验证…');
       schedulePoll(700);
     });
   }
@@ -175,11 +197,15 @@
       event.preventDefault();
       const sessionID = oauthSessionID;
       if (!sessionID || oauthCompleteButton.disabled) return;
+      const storeKey = provider.value === 'aliyun_oss' && !ossModeRow.hidden && ossMode.value === 'existing';
+      if (storeKey && !confirm('确认将导入的 RAM 用户长期密钥加密保存在 S3 Center，用于桶「' + oauthBucket.value + '」？云端权限保持不变。请勿使用主账号或高权限引导密钥。')) return;
+      ossMode.disabled = true;
       oauthCompleteButton.disabled = true;
       oauthAccount.disabled = true;
       oauthBucket.disabled = true;
-      setStatus(oauthStatus, 'checking', '正在同步共享 CORS 规则并验证连接。首次接入还会创建桶级凭据，请稍候…');
+      setStatus(oauthStatus, 'checking', storeKey ? '正在验证 OSS 密钥并同步共享 CORS 规则…' : '正在创建桶级凭据并同步共享 CORS 规则…');
       postJSON('api/cloudflare-onboarding/complete', {
+        ...(storeKey ? {store_oss_key:true} : {}),
         ...cloudFields(oauthCompleteForm),session_id: sessionID, account_id: oauthAccount.value, bucket: oauthBucket.value,
         backend_name: document.getElementById('oauth-backend-name').value,
         warning_percent: Number(oauthWarning.value)
@@ -221,6 +247,7 @@
     discoveredAccounts = [];
     if (!oauthStartForm) return;
     oauthStartForm.reset();oauthCompleteForm.reset();
+    offerOSSKey(false);
     oauthExistingAccount.value = '';
     oauthProxyURL.disabled = false;
     oauthProxyURL.placeholder = 'http://user:pass@203.0.113.10:8080';
@@ -258,6 +285,7 @@
         if (recovering && body.session.status === 'authorized') {
           oauthAccount.disabled = false;
           oauthBucket.disabled = false;
+          ossMode.disabled = ossModeRow.hidden;
           oauthCompleteButton.disabled = false;
           setStatus(oauthStatus, 'error', body.session.error || submitError || '服务端尚未完成接入，可以重试。');
           return;
@@ -297,6 +325,7 @@
     if (session.status === 'waiting_authorization') setStatus(oauthStatus, 'checking', session.error || '专用 Chrome 出口验证成功。请在云官网登录，按照本机控制页提示导入引导凭据。');
     if (session.status === 'discovering') setStatus(oauthStatus, 'checking', '正在经同一代理验证引导 Token，并读取账号与 Bucket…');
     if (session.status === 'authorized') {
+      offerOSSKey(provider.value === 'aliyun_oss' && session.can_store_oss_key === true);
       discoveredAccounts = session.accounts || [];
       renderAccounts();
       oauthCompleteForm.hidden = false;
