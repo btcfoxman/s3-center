@@ -159,7 +159,11 @@ func (m *Manager) reserve(ctx context.Context, r *CreateRequest, maxSize int64) 
 	logical := r.Bucket + "/" + r.Key
 	physical := physicalObjectKey(id, r.Key)
 	scope := core.Scope(ctx)
+	var legacyKey string
 	if scope != nil {
+		if scope.LegacySessions && !strings.HasPrefix(r.IdempotencyKey, "pool2:") {
+			legacyKey = r.IdempotencyKey
+		}
 		r.IdempotencyKey = "pool2:" + scope.Owner + ":" + tokenDigest(r.IdempotencyKey)
 		locs, e := m.metadata.GetAllObjectLocations(ctx, logical)
 		if e != nil && !errors.Is(e, core.ErrObjectNotFound) {
@@ -189,7 +193,7 @@ func (m *Manager) reserve(ctx context.Context, r *CreateRequest, maxSize int64) 
 			return nil, false, err
 		}
 	}
-	session, err := m.store.ReserveUpload(ctx, &core.ReserveUploadParams{ID: id, IdempotencyKey: r.IdempotencyKey, LogicalKey: logical, PhysicalKey: physical, DeclaredBytes: r.Size, ContentType: r.ContentType, ExpiresAt: time.Now().UTC().Add(m.cfg.SessionTTL), Candidates: candidates})
+	session, err := m.store.ReserveUpload(ctx, &core.ReserveUploadParams{ID: id, IdempotencyKey: r.IdempotencyKey, LegacyIdempotencyKey: legacyKey, LogicalKey: logical, PhysicalKey: physical, DeclaredBytes: r.Size, ContentType: r.ContentType, ExpiresAt: time.Now().UTC().Add(m.cfg.SessionTTL), Candidates: candidates})
 	if err != nil {
 		if len(candidates) == 0 && errors.Is(err, core.ErrNoSpaceAvailable) {
 			return nil, false, bucketcors.ErrNotReady

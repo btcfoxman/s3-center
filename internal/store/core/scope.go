@@ -8,8 +8,9 @@ import (
 
 // Only control API requests carry a scope. An empty scope denies every backend.
 type StorageScope struct {
-	Owner    string
-	Backends []string
+	Owner          string
+	LegacySessions bool // Only pre-pool, unbound policies retain access to untagged uploads.
+	Backends       []string
 }
 type storageScopeKey struct{}
 

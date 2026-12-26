@@ -50,7 +50,8 @@ func scanUpload(row uploadRowScanner) (*core.UploadSession, error) {
 func (s *Store) ReserveUpload(ctx context.Context, p *core.ReserveUploadParams) (*core.UploadSession, error) {
 	var result *core.UploadSession
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		if existing, e := scanUpload(tx.QueryRowContext(ctx, `SELECT `+uploadColumns+` FROM upload_sessions WHERE idempotency_key=?`, p.IdempotencyKey)); e == nil {
+		if existing, e := scanUpload(tx.QueryRowContext(ctx, `SELECT `+uploadColumns+` FROM upload_sessions WHERE idempotency_key IN (?1, NULLIF(?2, ''))
+            ORDER BY (idempotency_key=?1) DESC LIMIT 1`, p.IdempotencyKey, p.LegacyIdempotencyKey)); e == nil {
 			result = existing
 			return nil
 		} else if !errors.Is(e, core.ErrUploadSessionNotFound) {

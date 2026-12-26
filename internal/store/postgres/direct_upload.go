@@ -55,7 +55,8 @@ func (s *Store) ReserveUpload(ctx context.Context, p *core.ReserveUploadParams) 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if existing, e := scanUpload(tx.QueryRow(ctx, `SELECT `+uploadColumns+` FROM upload_sessions WHERE idempotency_key=$1`, p.IdempotencyKey)); e == nil {
+	if existing, e := scanUpload(tx.QueryRow(ctx, `SELECT `+uploadColumns+` FROM upload_sessions WHERE idempotency_key IN ($1, NULLIF($2, ''))
+            ORDER BY (idempotency_key=$1) DESC LIMIT 1`, p.IdempotencyKey, p.LegacyIdempotencyKey)); e == nil {
 		return existing, nil
 	} else if !errors.Is(e, core.ErrUploadSessionNotFound) {
 		return nil, fmt.Errorf("read idempotent upload: %w", e)

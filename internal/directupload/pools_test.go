@@ -3,6 +3,7 @@ package directupload
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -151,5 +152,64 @@ func TestPoolChangesRecheckSessionAccess(t *testing.T) {
 	}
 	if _, err = m.Get(core.WithScope(ctx, scope), upload.Session.ID); !errors.Is(err, core.ErrUploadSessionNotFound) {
 		t.Fatal("session visible after narrowing pool", err)
+	}
+}
+
+func TestLegacyR2SessionUpgrade(t *testing.T) {
+	m, _, be := newManagerFixture(t)
+	ctx := t.Context()
+	// No scope reproduces the original on-disk format, before owner tags.
+	r := CreateRequest{Bucket: "assets", Key: "client/image.png", Size: 1, ContentType: "image/png", IdempotencyKey: "original"}
+	old, err := m.Create(ctx, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	multiReq := r
+	multiReq.Key = "client/video"
+	multiReq.IdempotencyKey = "old-multipart"
+	multi, err := m.CreateMultipart(ctx, multiReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, err := m.Tokens.Scope(ctx, &TokenPolicy{owner: "legacy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := core.WithScope(ctx, scope)
+	bound := core.WithScope(ctx, &core.StorageScope{Owner: "new", Backends: []string{"r2-one"}})
+	if _, e := m.Get(bound, old.Session.ID); !errors.Is(e, core.ErrUploadSessionNotFound) {
+		t.Fatal("new token gained access to old session", e)
+	}
+	retry, e := m.Create(legacy, r)
+	if e != nil || retry.Session.ID != old.Session.ID {
+		t.Fatal("lost idempotency", e)
+	}
+	if _, e = m.PresignMultipartPart(legacy, multi.Session.ID, 1); e != nil {
+		t.Fatal(e)
+	}
+	retryMulti, e := m.CreateMultipart(legacy, multiReq)
+	if e != nil || retryMulti.Session.ID != multi.Session.ID {
+		t.Fatal("multipart retry", e)
+	}
+	be.completedSize = 1
+	if _, e = m.CompleteMultipart(legacy, multi.Session.ID, []backend.CompletedPart{{PartNumber: 1, ETag: "part1"}}); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = be.PutObject(ctx, old.Session.PhysicalKey, strings.NewReader("x"), 1, r.ContentType, map[string]string{"upload-id": old.Session.ID}); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = m.Complete(legacy, old.Session.ID); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = m.PresignAccess(legacy, &AccessRequest{Bucket: r.Bucket, Key: r.Key, Method: "GET"}); e != nil {
+		t.Fatal(e)
+	}
+	r.IdempotencyKey = "after-upgrade"
+	fresh, e := m.Create(legacy, r)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if SessionAllowed(&core.StorageScope{Owner: "another", LegacySessions: true, Backends: scope.Backends}, fresh.Session) {
+		t.Fatal("new session lacks ownership")
 	}
 }

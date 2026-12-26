@@ -47,14 +47,15 @@ type CapacityGroupStat struct {
 }
 
 type ReserveUploadParams struct {
-	ID             string
-	IdempotencyKey string
-	LogicalKey     string
-	PhysicalKey    string
-	DeclaredBytes  int64
-	ContentType    string
-	ExpiresAt      time.Time
-	Candidates     []string
+	LegacyIdempotencyKey string // Optional lookup only. Never used when inserting a new session.
+	ID                   string
+	IdempotencyKey       string
+	LogicalKey           string
+	PhysicalKey          string
+	DeclaredBytes        int64
+	ContentType          string
+	ExpiresAt            time.Time
+	Candidates           []string
 }
 
 // DirectUploadStore is implemented by both database drivers. Reserve and

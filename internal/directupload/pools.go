@@ -142,7 +142,7 @@ func (r *TokenRegistry) Scope(ctx context.Context, t *TokenPolicy) (*core.Storag
 	if err != nil {
 		return nil, err
 	}
-	s := &core.StorageScope{Owner: t.owner}
+	s := &core.StorageScope{Owner: t.owner, LegacySessions: t.Pools == nil}
 	if r.fleet == nil {
 		return s, nil
 	}
@@ -169,7 +169,16 @@ func (r *TokenRegistry) Scope(ctx context.Context, t *TokenPolicy) (*core.Storag
 }
 
 func SessionAllowed(s *core.StorageScope, u *core.UploadSession) bool {
-	return s == nil || s.Allows(u.BackendName) && strings.HasPrefix(u.IdempotencyKey, "pool2:"+s.Owner+":")
+	if s == nil {
+		return true
+	}
+	if !s.Allows(u.BackendName) {
+		return false
+	}
+	if !strings.HasPrefix(u.IdempotencyKey, "pool2:") {
+		return s.LegacySessions
+	}
+	return s.Owner != "" && strings.HasPrefix(u.IdempotencyKey, "pool2:"+s.Owner+":")
 }
 
 func (r *TokenRegistry) recoveryScope(ctx context.Context, u *core.UploadSession) (context.Context, bool, error) {
