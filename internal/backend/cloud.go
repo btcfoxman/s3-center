@@ -2,6 +2,8 @@ package backend
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -177,7 +179,7 @@ func (b *cloudBackend) PresignUploadPart(ctx context.Context, k, id string, n in
 	return b.sign(ctx, "PUT", k, "", id, n, nil, t)
 }
 
-func (b *cloudBackend) do(ctx context.Context, method, k, ct, rng string, body io.Reader, size int64, meta map[string]string) (*http.Response, error) {
+func (b *cloudBackend) do(ctx context.Context, method, k, ct, rng, origin string, body io.Reader, size int64, meta map[string]string) (*http.Response, error) {
 	p, e := b.sign(ctx, method, k, ct, "", 0, meta, 5*time.Minute)
 	if e != nil {
 		return nil, e
@@ -187,6 +189,9 @@ func (b *cloudBackend) do(ctx context.Context, method, k, ct, rng string, body i
 		return nil, cloudErr(e)
 	}
 	req.Header = p.Headers
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
 	req.ContentLength = size
 	if rng != "" {
 		req.Header.Set("Range", rng)
@@ -196,14 +201,25 @@ func (b *cloudBackend) do(ctx context.Context, method, k, ct, rng string, body i
 		return nil, cloudErr(e)
 	}
 	if r.StatusCode/100 != 2 {
-		r.Body.Close()
-		return nil, cloudError{r.StatusCode, http.StatusText(r.StatusCode)}
+		defer r.Body.Close()
+		code := http.StatusText(r.StatusCode)
+		if origin != "" && b.ali != nil {
+			// Do not expose the raw response, which can echo signed URLs.
+			var reply struct{ Code string }
+			if xml.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&reply) == nil {
+				switch reply.Code {
+				case "PublicEndpointForbidden", "AccessDenied", "SignatureDoesNotMatch", "InvalidAccessKeyId", "RequestTimeTooSkewed", "NoSuchBucket":
+					code = reply.Code
+				}
+			}
+		}
+		return nil, cloudError{r.StatusCode, code}
 	}
 	return r, nil
 }
 
 func (b *cloudBackend) PutObject(ctx context.Context, k string, body io.Reader, size int64, ct string, meta map[string]string) (string, error) {
-	r, e := b.do(ctx, "PUT", k, ct, "", body, size, meta)
+	r, e := b.do(ctx, "PUT", k, ct, "", "", body, size, meta)
 	if e != nil {
 		return "", e
 	}
@@ -212,7 +228,7 @@ func (b *cloudBackend) PutObject(ctx context.Context, k string, body io.Reader, 
 }
 
 func (b *cloudBackend) get(ctx context.Context, method, k, rng string) (*GetObjectResult, error) {
-	r, e := b.do(ctx, method, k, "", rng, nil, 0, nil)
+	r, e := b.do(ctx, method, k, "", rng, "", nil, 0, nil)
 	if e != nil {
 		return nil, e
 	}
@@ -394,4 +410,57 @@ func ageValue(v *int32) int32 {
 		return 0
 	}
 	return *v
+}
+
+// VerifyNativeOSS tests the same presigned requests issued to browsers. A
+// successful control-plane GetBucketInfo alone doesn't imply public data access.
+func (b *cloudBackend) VerifyNativeOSS(ctx context.Context, origin string) (err error) {
+	if b.ali == nil || origin == "" {
+		return errors.New("expected OSS and a browser origin")
+	}
+	marker := rand.Text()
+	key := "__objects/s3c-endpoint-check-" + marker
+	put, e := b.do(ctx, "PUT", key, "application/octet-stream", "", origin, strings.NewReader(marker), int64(len(marker)), map[string]string{"upload-id": marker})
+	if e != nil {
+		return fmt.Errorf("OSS PUT: %w", e)
+	}
+	put.Body.Close()
+	defer func() {
+		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancel()
+		if e := b.DeleteObject(clean, key); e != nil {
+			err = errors.Join(err, fmt.Errorf("OSS probe cleanup %s: %w", key, e))
+		}
+	}()
+	corsOK := func(h http.Header) bool {
+		allow := h.Get("Access-Control-Allow-Origin")
+		return allow == origin || allow == "*"
+	}
+	exposed := false
+	for _, v := range strings.Split(strings.Join(put.Header.Values("Access-Control-Expose-Headers"), ","), ",") {
+		if strings.EqualFold(strings.TrimSpace(v), "etag") || strings.TrimSpace(v) == "*" {
+			exposed = true
+		}
+	}
+	if !corsOK(put.Header) || put.Header.Get("ETag") == "" || !exposed {
+		return errors.New("OSS PUT CORS or exposed ETag missing")
+	}
+	head, e := b.do(ctx, "HEAD", key, "", "", origin, nil, 0, nil)
+	if e != nil {
+		return fmt.Errorf("OSS HEAD: %w", e)
+	}
+	head.Body.Close()
+	if !corsOK(head.Header) || head.Header.Get("x-oss-meta-upload-id") != marker {
+		return errors.New("OSS HEAD origin or upload marker mismatch")
+	}
+	get, e := b.do(ctx, "GET", key, "", "bytes=0-0", origin, nil, 0, nil)
+	if e != nil {
+		return fmt.Errorf("OSS GET: %w", e)
+	}
+	defer get.Body.Close()
+	data, e := io.ReadAll(io.LimitReader(get.Body, 2))
+	if e != nil || get.StatusCode != http.StatusPartialContent || string(data) != marker[:1] || !corsOK(get.Header) {
+		return errors.New("OSS GET range or origin mismatch")
+	}
+	return nil
 }

@@ -95,6 +95,7 @@
     const targets = el('ss-cors-targets');
     targets.replaceChildren();
     targets.hidden = true;
+    el('ss-oss-native').hidden = true;
     cors = undefined;
     el('ss-cors-form').hidden = true;
     el('ss-cors-new').disabled = true;
@@ -104,6 +105,24 @@
     if (!bucket.value) return '没有可管理的实际存储桶。';
     cors = await corsRequest('read');
     const editable = cors.source === 'live' || cors.source === 'shared';
+    const option = bucket.selectedOptions[0];
+    const domain = option?.dataset.customDomain;
+    if (domain && cors.source === 'live') {
+      const origin = (cors.rules || []).filter(r=>r.AllowedMethods?.includes('PUT'))
+        .flatMap(r=>r.AllowedOrigins || []).find(o=>o.startsWith('https://') && !o.includes('*'));
+      const switchButton = el('ss-oss-native');
+      switchButton.hidden = false;
+      switchButton.onclick = () => {
+        if (!origin) return message('请先为明确的 HTTPS 来源配置 PUT、GET 和 HEAD 跨域规则。',true);
+        if (!confirm('将以 '+origin+' 为来源验证 OSS 原生域名。会写入、读取并删除一个随机测试对象。成功后清除 '+domain+'，新签名使用原生域名。确认切换？')) return;
+        run(async () => {
+          await request('oss-native-endpoint',{backend:option.value,expected_domain:domain,origin});
+          delete option.dataset.customDomain;
+          switchButton.hidden = true;
+          return '验证完成，已切换到 OSS 原生域名。';
+        });
+      };
+    }
     const observed = cors.observed_at && new Date(cors.observed_at).toLocaleString();
     el('ss-cors-source').textContent = shared ? '共享规则适用于所选范围，新桶接入时自动同步。'
       : editable ? '已从存储桶读取实时规则。'
@@ -140,7 +159,7 @@
     const result = await request('bucket-cors');
     sharedAvailable = result.shared;
     if (sharedAvailable) {bucket.add(new Option('所有桶（含后续新增）', '@all'));for(const [id,label] of Object.entries(cloudLabels))bucket.add(new Option(label+' · 所有桶','@'+id));}
-    result.backends.forEach(b => {const o=new Option((cloudLabels[b.provider]||'S3')+' · '+b.bucket + ' · ' + b.name, b.name);o.dataset.provider=b.provider;bucket.add(o)});
+    result.backends.forEach(b => {const o=new Option((cloudLabels[b.provider]||'S3')+' · '+b.bucket + ' · ' + b.name, b.name);o.dataset.provider=b.provider;if(b.custom_domain)o.dataset.customDomain=b.custom_domain;bucket.add(o)});
     return readRules();
   }
   const sections = {

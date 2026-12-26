@@ -1,7 +1,10 @@
 package backend
 
 import (
+	"io"
+	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -60,5 +63,71 @@ func TestCloudDirectSigning(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestNativeOSSProbe(t *testing.T) {
+	for _, tc := range []string{"ok", "forbidden", "missing-etag"} {
+		t.Run(tc, func(t *testing.T) {
+			ctx := t.Context()
+			c := config.BackendConfig{Name: "test", Provider: config.OSS, AccountID: "12345678", Region: "cn-hangzhou", Bucket: "test-images", AccessKeyID: "test", SecretAccessKey: "fixture"}
+			v, err := NewStorage(ctx, &c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b := v.(*cloudBackend)
+			const origin = "https://web.example.org"
+			var methods []string
+			var marker, key string
+			b.client.Transport = corsTransport(func(r *http.Request) (*http.Response, error) {
+				methods = append(methods, r.Method)
+				if r.URL.Host != "test-images.oss-cn-hangzhou.aliyuncs.com" || r.Method != "DELETE" && (r.Header.Get("Origin") != origin || r.URL.Query().Get("x-oss-signature") == "") {
+					t.Error("incorrect signing or endpoint")
+				}
+				status, body := 200, ""
+				h := http.Header{}
+				h.Set("Access-Control-Allow-Origin", origin)
+				if key != "" && r.URL.Path != key {
+					t.Error("changed object")
+				}
+				switch r.Method {
+				case "PUT":
+					key = r.URL.Path
+					marker = r.Header.Get("x-oss-meta-upload-id")
+					if marker == "" {
+						t.Fatal("missing marker")
+					}
+					h.Set("ETag", "object-tag")
+					if tc != "missing-etag" {
+						h.Set("Access-Control-Expose-Headers", "ETag")
+					}
+					if tc == "forbidden" {
+						status, body = 403, "<Error><Code>PublicEndpointForbidden</Code><Message>hidden</Message></Error>"
+					}
+				case "GET":
+					status, body = 206, marker[:1]
+				case "HEAD":
+					h.Set("x-oss-meta-upload-id", marker)
+				case "DELETE":
+					status = 204
+				}
+				return &http.Response{Request: r, StatusCode: status, Header: h, ContentLength: int64(len(body)), Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			err = b.VerifyNativeOSS(ctx, origin)
+			switch tc {
+			case "ok":
+				if err != nil || !slices.Equal(methods, []string{"PUT", "HEAD", "GET", "DELETE"}) {
+					t.Fatal(err, methods)
+				}
+			case "forbidden":
+				if err == nil || !strings.Contains(err.Error(), "PublicEndpointForbidden") || strings.Contains(err.Error(), "hidden") || len(methods) != 1 {
+					t.Fatal(err, methods)
+				}
+			case "missing-etag":
+				if err == nil || !slices.Equal(methods, []string{"PUT", "DELETE"}) {
+					t.Fatal(err, methods)
+				}
+			}
+		})
 	}
 }
