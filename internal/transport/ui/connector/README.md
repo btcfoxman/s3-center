@@ -1,4 +1,4 @@
-# S3 Center Connector 2.2
+# S3 Center Connector 2.2.1
 
 This local connector opens each Cloudflare identity in an independent **native Google Chrome** profile and forces that profile through the proxy selected in S3 Center.
 
@@ -6,7 +6,7 @@ Version 2.1 does not use the machine's default browser profile or Microsoft Edge
 
 ## OSS and COS
 
-Choose the provider in storage settings before starting a session. Version 2.2 preserves existing R2 profiles and uses independent oss- and cos- profiles. Confirm the S3 Center destination on the local page before importing a dedicated RAM or CAM bootstrap credential. Include the session token for STS credentials. Do not use a root key. After selecting a bucket, revoke any long-lived bootstrap key in the cloud console, including after abandoned sessions. The R2-specific instructions below still apply to Cloudflare.
+Choose the provider in storage settings before starting a session. Version 2.2 preserves existing R2 profiles and uses independent oss- and cos- profiles. Confirm the S3 Center destination on the local page before importing a dedicated RAM or CAM bootstrap credential. Include the session token for STS credentials. Do not use a root key. For OSS, a dedicated long-lived RAM user key can also be used directly. Explicit confirmation in the dashboard stores it encrypted with its existing cloud permissions. Keep that key active. Revoke keys used only for bootstrap after completion or abandonment. The R2-specific instructions below still apply to Cloudflare.
 
 ## Install (Windows, current user only)
 

@@ -79,6 +79,7 @@ type Service struct {
 }
 
 type session struct {
+	CanStoreOSSKey    bool
 	Provider          string
 	ID                string
 	Ticket            string
@@ -164,21 +165,23 @@ type Account struct {
 
 // SessionView is safe for the authenticated administration UI.
 type SessionView struct {
-	ID            string              `json:"id"`
-	Status        string              `json:"status"`
-	IdentityID    string              `json:"identity_id"`
-	ProfileID     string              `json:"profile_id"`
-	IdentityLabel string              `json:"identity_label"`
-	Proxy         string              `json:"proxy"`
-	ExitIP        string              `json:"exit_ip,omitempty"`
-	Error         string              `json:"error,omitempty"`
-	Accounts      []Account           `json:"accounts,omitempty"`
-	Result        *backendmanage.View `json:"result,omitempty"`
-	ExpiresAt     time.Time           `json:"expires_at"`
+	CanStoreOSSKey bool                `json:"can_store_oss_key,omitempty"`
+	ID             string              `json:"id"`
+	Status         string              `json:"status"`
+	IdentityID     string              `json:"identity_id"`
+	ProfileID      string              `json:"profile_id"`
+	IdentityLabel  string              `json:"identity_label"`
+	Proxy          string              `json:"proxy"`
+	ExitIP         string              `json:"exit_ip,omitempty"`
+	Error          string              `json:"error,omitempty"`
+	Accounts       []Account           `json:"accounts,omitempty"`
+	Result         *backendmanage.View `json:"result,omitempty"`
+	ExpiresAt      time.Time           `json:"expires_at"`
 }
 
 // CompleteRequest chooses one discovered bucket and provisions it.
 type CompleteRequest struct {
+	StoreOSSKey    bool   `json:"store_oss_key,omitempty"`
 	CustomDomain   string `json:"custom_domain"`
 	QuotaBytes     int64  `json:"quota_bytes"`
 	SessionID      string `json:"session_id"`
@@ -535,6 +538,10 @@ func (s *Service) Complete(ctx context.Context, request CompleteRequest) (backen
 		s.mu.Unlock()
 		return backendmanage.View{}, errors.New("cloudflare bootstrap authorization is not ready")
 	}
+	if request.StoreOSSKey && (item.Provider != "aliyun_oss" || !item.CanStoreOSSKey) {
+		s.mu.Unlock()
+		return backendmanage.View{}, errors.New("仅可保存已导入的 OSS 长期密钥，STS 临时凭据只用于引导")
+	}
 	account, bucket, ok := selectedBucket(item.Accounts, request.AccountID, request.Bucket)
 	if !ok {
 		s.mu.Unlock()
@@ -754,6 +761,7 @@ func viewOfSession(item *session) SessionView {
 		ProfileID: item.ProfileID, IdentityLabel: item.IdentityLabel,
 		Proxy: displayProxy(item.ProxyURL), ExitIP: item.ExitIP, Error: item.LastError,
 		Accounts: accounts, Result: result, ExpiresAt: item.ExpiresAt,
+		CanStoreOSSKey: item.Status == "authorized" && item.CanStoreOSSKey,
 	}
 }
 

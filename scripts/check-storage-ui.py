@@ -26,6 +26,13 @@ def respond(route):
             return route.fulfill(path=file)
     if req.method == "POST":
         writes.append(req.post_data_json)
+    if path.endswith("/cloudflare-onboarding/start"):
+        return route.fulfill(json={"session": {"id":"oss-session","profile_id":"oss-test","proxy":"direct","expires_at":"2035-01-01T00:00:00Z"}})
+    if path.endswith("/cloudflare-onboarding/status"):
+        return route.fulfill(json={"session":{"status":"authorized","can_store_oss_key":True,
+            "accounts":[{"name":"Fixture","id":"oss-12345678","buckets":[{"name":"images","location":"cn-hangzhou"}]}]}})
+    if path.endswith("/cloudflare-onboarding/complete"):
+        return route.fulfill(json={"ok":True})
     if path.endswith("/bucket-pools"):
         return route.fulfill(json=catalog)
     if path.endswith("/token-settings"):
@@ -72,6 +79,19 @@ with sync_playwright() as pw:
         assert page.is_visible("input[name=region]") == (provider != "cloudflare_r2"), (provider,errors)
         page.click("#oauth-tab")
         assert page.is_visible("#oauth-start")
+    page.select_option("#cloud-provider", "aliyun_oss")
+    page.fill("#oauth-identity-label", "OSS only")
+    page.click("#oauth-start")
+    page.wait_for_selector("#oss-mode")
+    page.select_option("#oss-mode", "existing")
+    count = len(writes)
+    page.once("dialog", lambda dialog: dialog.dismiss())
+    page.click("#oauth-complete")
+    assert len(writes) == count
+    page.once("dialog", lambda dialog: dialog.accept())
+    with page.expect_response("**/cloudflare-onboarding/complete"):
+        page.click("#oauth-complete")
+    assert writes[-1]["store_oss_key"] and writes[-1]["bucket"] == "images"
     assert not errors, errors
     browser.close()
     print("Storage UI smoke test passed")

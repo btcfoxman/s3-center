@@ -13,6 +13,7 @@ import (
 	"github.com/afreidah/s3-orchestrator/internal/backendmanage"
 	"github.com/afreidah/s3-orchestrator/internal/config"
 	"github.com/aliyun/alibaba-cloud-sdk-go/sdk"
+	sdkerrors "github.com/aliyun/alibaba-cloud-sdk-go/sdk/errors"
 	"github.com/aliyun/alibaba-cloud-sdk-go/sdk/requests"
 	"github.com/aliyun/alibabacloud-oss-go-sdk-v2/oss"
 	"github.com/aliyun/alibabacloud-oss-go-sdk-v2/oss/credentials"
@@ -23,6 +24,10 @@ import (
 )
 
 type cloudGrant struct{ ID, Secret, Token string }
+
+func (g cloudGrant) canPersist() bool {
+	return g.ID != "" && g.Secret != "" && g.Token == "" && !strings.HasPrefix(strings.ToUpper(g.ID), "STS.")
+}
 
 var errDiscovery = errors.New("无法发现存储桶，请检查引导凭据及列桶权限")
 var cloudAccount = regexp.MustCompile("^(oss|cos)-[0-9]{4,22}$")
@@ -51,6 +56,7 @@ func (s *Service) discoverCloudLocked(ctx context.Context, item *session, raw st
 	a.Name = item.IdentityLabel
 	item.Accounts = []Account{a}
 	item.Status = "authorized"
+	item.CanStoreOSSKey = item.Provider == config.OSS && g.canPersist()
 	item.AccessToken = raw
 	item.LastError = ""
 	delete(s.reportTokens, item.ReportToken)
@@ -132,31 +138,51 @@ func (s *Service) provisionCloud(ctx context.Context, item *session, request Com
 	var g cloudGrant
 	var v backendmanage.View
 	var undo rollback
-	user, e := randomID("s3c-", 10)
-	if e == nil {
-		e = json.Unmarshal([]byte(item.AccessToken), &g)
-	}
-	h := s.httpClient(item.ProxyURL)
+	var user string
 	var key cloudGrant
-	if e == nil {
-		if item.Provider == config.OSS {
-			key, e = grantRAM(ctx, h, g, user, a.ID[4:], b, &undo)
+	e := json.Unmarshal([]byte(item.AccessToken), &g)
+	switch {
+	case e != nil:
+		e = errDiscovery
+	case request.StoreOSSKey:
+		// The dashboard must explicitly opt in for this submission. Never fall
+		// back to storing a bootstrap credential when provisioning fails.
+		if item.Provider != config.OSS || !item.CanStoreOSSKey || !g.canPersist() {
+			e = errors.New("OSS 长期密钥不可用，请重新导入")
 		} else {
-			key, e = grantCAM(ctx, h, g, user, a.ID[4:], b, &undo)
+			key = g
 		}
-		if e != nil {
-			e = errProvision
+	default:
+		user, e = randomID("s3c-", 10)
+		if e == nil {
+			h := s.httpClient(item.ProxyURL)
+			if item.Provider == config.OSS {
+				key, e = grantRAM(ctx, h, g, user, a.ID[4:], b, &undo)
+			} else {
+				key, e = grantCAM(ctx, h, g, user, a.ID[4:], b, &undo)
+			}
 		}
 	}
 	if e == nil {
-		v, e = s.createProvisionedAfterActivation(ctx, &backendmanage.CreateRequest{
+		def := &backendmanage.CreateRequest{
 			Provider: item.Provider, Region: b.Location, AccountID: a.ID, Name: name, AccountLabel: a.Name, Bucket: b.Name,
 			ProxyURL: item.ProxyURL, WarningPercent: request.WarningPercent, QuotaBytes: request.QuotaBytes, CustomDomain: request.CustomDomain,
 			AccessKeyID: key.ID, SecretAccessKey: key.Secret,
-		}, backendmanage.Connection{IdentityID: item.IdentityID, ProfileID: item.ProfileID, AuthMode: "cloud_connector", AuthorizedAt: s.now()})
+		}
+		conn := backendmanage.Connection{IdentityID: item.IdentityID, ProfileID: item.ProfileID, AuthMode: "cloud_connector", AuthorizedAt: s.now()}
+		if request.StoreOSSKey {
+			// No newly minted IAM credentials to wait for.
+			v, e = s.backends.CreateProvisioned(ctx, def, conn)
+			var status httpStatusError
+			if errors.As(e, &status) && status.HTTPStatusCode() == http.StatusForbidden {
+				e = errors.New("OSS 拒绝访问所选桶，请检查该 RAM 用户的 oss:GetBucketInfo 权限及桶策略")
+			}
+		} else {
+			v, e = s.createProvisionedAfterActivation(ctx, def, conn)
+		}
 	}
 	if e != nil && undo.undo() != nil {
-		e = fmt.Errorf("回收未完成，请检查云端身份和策略 %s", user)
+		e = fmt.Errorf("%w。回收未完成，请检查云端身份和策略 %s", e, user)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -169,10 +195,40 @@ func (s *Service) provisionCloud(ctx context.Context, item *session, request Com
 	item.Result = &v
 	item.AccessToken = ""
 	item.LastError = ""
-	if g.Token == "" {
+	if g.Token == "" && !request.StoreOSSKey {
 		item.LastError = "已接入，请在云平台撤销本次使用的引导密钥"
 	}
 	return v, nil
+}
+
+var ramCode = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,79}$`)
+var ramRequestID = regexp.MustCompile(`(?i)^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
+
+// Never surface the SDK error text. It can include the signed URL, response
+// headers, identifying access-denied details or proxy credentials.
+func ramFailure(action string, cause error) error {
+	var se *sdkerrors.ServerError
+	if !errors.As(cause, &se) {
+		return fmt.Errorf("ram:%s 调用失败，请检查到 ram.aliyuncs.com 的网络与代理", action)
+	}
+	detail := fmt.Sprintf("HTTP %d", se.HttpStatus())
+	code := se.ErrorCode()
+	if ramCode.MatchString(code) {
+		detail += "，" + code
+	}
+	if ramRequestID.MatchString(se.RequestId()) {
+		detail += "，RequestId " + se.RequestId()
+	}
+	hint := "请结合错误码检查 RAM 配置"
+	switch {
+	case strings.Contains(code, "Quota") || strings.HasPrefix(code, "LimitExceeded"):
+		hint = "请检查 RAM 用户、策略和密钥配额"
+	case strings.Contains(code, "SecurityToken") || strings.Contains(code, "AccessKeyId"):
+		hint = "请检查引导凭据和 STS 有效期"
+	case se.HttpStatus() == 403 || strings.Contains(code, "Denied") || strings.Contains(code, "Forbidden"):
+		hint = "请核对引导身份的 RAM 权限。只有 OSS 权限时，请选择使用已有 OSS 密钥"
+	}
+	return fmt.Errorf("ram:%s 失败（%s）。%s", action, detail, hint)
 }
 
 func grantRAM(ctx context.Context, h *http.Client, g cloudGrant, user, uid string, b Bucket, undo *rollback) (key cloudGrant, err error) {
@@ -183,7 +239,7 @@ func grantRAM(ctx context.Context, h *http.Client, g cloudGrant, user, uid strin
 		client, err = sdk.NewClientWithAccessKey("cn-hangzhou", g.ID, g.Secret)
 	}
 	if err != nil {
-		return
+		return key, errors.New("RAM 客户端初始化失败，请检查引导凭据")
 	}
 	client.SetTransport(h.Transport)
 	call := func(action string, params map[string]string, out any) error {
@@ -201,10 +257,10 @@ func grantRAM(ctx context.Context, h *http.Client, g cloudGrant, user, uid strin
 		}
 		resp, e := client.ProcessCommonRequest(q)
 		if e != nil {
-			return errProvision
+			return ramFailure(action, e)
 		}
-		if out != nil {
-			return json.Unmarshal(resp.GetHttpContentBytes(), out)
+		if out != nil && json.Unmarshal(resp.GetHttpContentBytes(), out) != nil {
+			return fmt.Errorf("ram:%s 响应格式异常", action)
 		}
 		return nil
 	}
@@ -241,7 +297,7 @@ func grantRAM(ctx context.Context, h *http.Client, g cloudGrant, user, uid strin
 		return call("DeleteAccessKey", map[string]string{"UserName": user, "UserAccessKeyId": key.ID}, nil)
 	})
 	if key.ID == "" || key.Secret == "" {
-		err = errProvision
+		err = errors.New("ram:CreateAccessKey 未返回完整密钥")
 	}
 	return
 }
