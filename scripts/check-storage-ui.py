@@ -13,6 +13,12 @@ catalog = {
     "backends": [{"provider": "aliyun_oss", "bucket": "media", "name": "test-oss", "custom_domain": "https://wrong.example.org"}],
 }
 writes = []
+cors_rules = {
+    "test-oss":[{"AllowedOrigins":["https://web.example.org"], "AllowedMethods":["GET","HEAD","PUT"],
+                 "AllowedHeaders":["Content-Type","x-oss-meta-upload-id"], "ExposeHeaders":["ETag"], "MaxAgeSeconds":600}],
+    "test-r2":[{"ID":"snapshot-ID", "AllowedOrigins":["https://preview.example.org"],"AllowedMethods":["HEAD"]}],
+}
+cors_writes = []
 
 
 def respond(route):
@@ -35,6 +41,8 @@ def respond(route):
         return route.fulfill(json={"ok":True})
     if path.endswith("/bucket-pools"):
         return route.fulfill(json=catalog)
+    if path.endswith("/presign-settings"):
+        return route.fulfill(json={"access_url_expiration_hours":12})
     if path.endswith("/token-settings"):
         return route.fulfill(json={"revision": "test", "buckets": ["assets"], "can_store_secret": True,
             "secret_hints":{"client":"demo••••••••1234"},
@@ -46,11 +54,28 @@ def respond(route):
     if path.endswith("/oss-native-endpoint"):
         return route.fulfill(status=204)
     if path.endswith("/bucket-cors"):
-        if req.method == "POST" and req.post_data_json["backend"] == "test-oss":
-            return route.fulfill(json={"source":"live", "rules":[{"AllowedOrigins":["https://web.example.org"],
-                "AllowedMethods":["GET","HEAD","PUT"], "AllowedHeaders":["Content-Type"], "ExposeHeaders":["ETag"]}]})
-        return route.fulfill(json={"shared": True, "backends": catalog["backends"],
-                                   "rules": [], "source": "shared", "targets": []})
+        if req.method == "GET":
+            return route.fulfill(json={"shared": True, "backends": catalog["backends"] + [
+                {"name":"test-r2","bucket":"secondary","provider":"cloudflare_r2"}]})
+        data = req.post_data_json
+        target = data["backend"]
+        shared = target.startswith("@")
+        rules = cors_rules.setdefault(target, [])
+        if target == "test-r2" and data.get("cloudflare_token") != "fixture-target":
+            assert data["action"] == "read"
+            return route.fulfill(json={"source":"snapshot","rules":rules})
+        if data["action"] == "create":
+            assert data["revision"] == "rev-" + target
+            assert not data["rule"].get("ID")
+            assert data.get("cloudflare_token") == ("fixture-target" if target=="test-r2" else "")
+            cors_writes.append(data)
+            rules.append(dict(data["rule"],ID="shared-new" if shared else None))
+            if not shared:
+                return route.fulfill(status=204)
+        else:
+            assert data["action"] == "read"
+        return route.fulfill(json={"source":"shared" if shared else "live", "rules":rules,
+                                   "revision":"rev-"+target, "targets":[]})
     return route.fulfill(json={})
 
 
@@ -75,6 +100,54 @@ with sync_playwright() as pw:
         page.click("#ss-oss-native")
     page.wait_for_selector("#ss-oss-native", state="hidden")
     assert writes[-1] == {"backend":"test-oss", "expected_domain":"https://wrong.example.org", "origin":"https://web.example.org"}
+    page.click(".ss-copy-rule")
+    assert page.locator("#ss-copy-target option[value=test-oss]").count() == 0
+    assert page.input_value("#ss-origins") == "https://web.example.org"
+    page.select_option("#ss-copy-target", "@all")
+    assert page.is_visible("#ss-copy-markers")
+    page.click("#ss-copy-cancel")
+    assert not cors_writes
+    page.click(".ss-copy-rule")
+    page.select_option("#ss-copy-target", "@aliyun_oss")
+    assert page.is_hidden("#ss-copy-markers")
+    assert "media" in page.inner_text("#ss-copy-scope") and "secondary" not in page.inner_text("#ss-copy-scope")
+    page.click("#ss-cors-save")
+    page.wait_for_selector("#ss-cors-form",state="hidden")
+    assert page.input_value("#ss-backend") == "@aliyun_oss"
+    assert len(cors_writes) == 1 and cors_writes[0]["rule"] == cors_rules["test-oss"][0]
+    page.click(".ss-copy-rule")
+    page.select_option("#ss-copy-target", "test-oss")
+    page.fill("#ss-headers", "X-Oss-Meta-Upload-Id, content-type")
+    page.click("#ss-cors-save")
+    page.wait_for_function("document.querySelector('#ss-status').textContent.includes('未重复添加')")
+    assert len(cors_writes) == 1
+    page.select_option("#ss-copy-target", "test-r2")
+    page.click("#ss-copy-add-headers")
+    assert "x-amz-meta-upload-id" in page.input_value("#ss-headers")
+    page.click("#ss-cors-save")
+    page.wait_for_function("document.querySelector('#ss-status').textContent.includes('只读')")
+    assert len(cors_writes) == 1
+    page.fill("#ss-copy-credential","fixture-target")
+    page.click("#ss-cors-save")
+    page.wait_for_selector("#ss-cors-form",state="hidden")
+    assert page.input_value("#ss-backend") == "test-r2" and len(cors_writes) == 2
+    assert page.input_value("#ss-copy-credential") == ""
+    page.locator(".ss-copy-rule").first.click()
+    page.select_option("#ss-copy-target", "@all")
+    page.click("#ss-cors-save")
+    page.wait_for_selector("#ss-cors-form",state="hidden")
+    assert len(cors_writes) == 3 and cors_writes[-1]["backend"] == "@all"
+    assert page.input_value("#ss-cf-token") == ""
+    assert len(cors_rules["test-oss"]) == len(cors_rules["@aliyun_oss"]) == 1
+    page.select_option("#ss-backend","test-r2")
+    page.locator(".ss-copy-rule").first.click()
+    page.select_option("#ss-copy-target","@tencent_cos")
+    assert "快照" in page.inner_text("#ss-copy-scope")
+    page.fill("#ss-origins", "https://edited.example.org")
+    page.click("#ss-cors-save")
+    page.wait_for_selector("#ss-cors-form",state="hidden")
+    assert cors_writes[-1]["rule"]["AllowedOrigins"] == ["https://edited.example.org"]
+    assert cors_rules["test-r2"][0]["AllowedOrigins"] == ["https://preview.example.org"]
     page.click("#ss-pool-tab")
     page.click("#pool-add")
     page.fill("#pool-id", "private")

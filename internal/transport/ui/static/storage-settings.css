@@ -21,11 +21,20 @@ dialog.storage-settings { box-sizing:border-box; width:min(1000px,calc(100% - 2r
 .storage-settings details summary { cursor:pointer; color:var(--text-soft); }
 .storage-settings details label { margin-top:.5rem; }
 .ss-toolbar { margin:.9rem 0 .55rem; flex-wrap:wrap; }
-.ss-toolbar h3 { flex:1; }
+.ss-toolbar h3 { flex:1; white-space:nowrap; }
+@media(max-width:540px) { #ss-cors .ss-toolbar h3 { flex-basis:100%; } }
 .ss-list { display:grid; gap:.3rem; max-height:15rem; overflow-y:auto; font-size:.85rem; }
 .ss-list button { display:flex; gap:.7rem; justify-content:space-between; align-items:baseline; text-align:left; }
 .ss-list strong,.ss-list small { font-family:var(--mono); overflow-wrap:anywhere; }
 .ss-list [aria-current=true] { border-color:var(--mint); }
+#ss-cors-list { grid-template-columns:minmax(0,1fr) auto; }
+#ss-cors-list button { min-width:0; }
+#ss-cors-list .ss-copy-rule { align-items:center; justify-content:center; color:var(--mint); }
+#ss-copy-options { padding:.8rem; border:1px solid var(--line); border-radius:8px; }
+#ss-copy-options label { display:grid; gap:.35rem; font-size:.82rem; }
+#ss-copy-scope { overflow-wrap:anywhere; }
+#ss-copy-markers { margin-top:.5rem; font-size:.8rem; overflow-wrap:anywhere; }
+#ss-cors-form { grid-template-columns:minmax(0,1fr); }
 .storage-settings form { display:grid; gap:.8rem; border-top:1px solid var(--line); padding-top:.85rem; margin-top:.9rem; }
 .ss-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.7rem; }
 .storage-settings .ss-checks { display:flex; flex-wrap:wrap; gap:.25rem .8rem; color:var(--text-soft); font-size:.8rem; }

@@ -271,7 +271,9 @@ func Merge(current []types.CORSRule, p Policy) []types.CORSRule {
 	}
 	result := make([]types.CORSRule, 0, len(local)+len(p.Rules))
 	for _, desired := range p.Rules {
-		if !slices.ContainsFunc(local, func(r types.CORSRule) bool { return sameRule(r, desired) }) {
+		// A provider rule and a global copy can apply to the same bucket.
+		matches := func(r types.CORSRule) bool { return sameRule(r, desired) }
+		if !slices.ContainsFunc(local, matches) && !slices.ContainsFunc(result, matches) {
 			result = append(result, desired)
 		}
 	}

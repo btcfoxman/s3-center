@@ -25,6 +25,12 @@
       <div id="ss-cors-list" class="ss-list"></div>
       <form id="ss-cors-form" autocomplete="off" hidden>
         <h3 id="ss-cors-heading"></h3>
+        <fieldset id="ss-copy-options" hidden disabled>
+          <label>复制到<select id="ss-copy-target" required aria-describedby="ss-copy-scope"></select></label>
+          <p class="ss-note" id="ss-copy-scope" aria-live="polite"></p>
+          <label hidden>目标桶的 Cloudflare API Token（需要授权时填写）<input id="ss-copy-credential" type="password" autocomplete="off"></label>
+          <div id="ss-copy-markers" hidden><span></span> <button type="button" id="ss-copy-add-headers">补齐上传头</button></div>
+        </fieldset>
         <label>允许来源 <small>每行一个，包含 https:// 或 http://</small><textarea id="ss-origins" required rows="2" placeholder="https://*.example.com"></textarea></label>
         <fieldset class="ss-checks" id="ss-methods"><legend>允许方法</legend>{{range corsMethods}}<label><input type="checkbox" value="{{.}}">{{.}}</label>{{end}}</fieldset>
         <div class="ss-grid">
@@ -33,7 +39,7 @@
           <label>预检缓存（秒）<input id="ss-age" type="number" min="0" max="2147483647" step="1"></label>
           <label>规则 ID（可选）<input id="ss-rule-id" maxlength="255"></label>
         </div>
-        <div id="ss-cors-actions" class="ss-actions"><button type="button" class="btn-danger" id="ss-cors-delete">删除规则</button><button class="ss-save" type="submit">保存规则</button></div>
+        <div id="ss-cors-actions" class="ss-actions"><button type="button" class="btn-danger" id="ss-cors-delete">删除规则</button><button type="button" id="ss-copy-cancel" hidden>取消复制</button><button class="ss-save" id="ss-cors-save" type="submit">保存规则</button></div>
       </form>
     </section>
     {{if .DirectUploadEnabled}}
