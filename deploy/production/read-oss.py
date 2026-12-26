@@ -1,4 +1,4 @@
-"""Read only the OSS origins and targets needed by the runner, never send credentials."""
+"""Add a local upload rule without changing the global policy or the R2 buckets."""
 import http.client
 import json
 import subprocess
@@ -47,12 +47,45 @@ def main():
     catalog = api("bucket-pools")
     shared = api("bucket-cors", "@all")
     vendor = api("bucket-cors", "@aliyun_oss")
+    def require(cond, reason):
+        if not cond:
+            raise SystemExit(reason)
+
+    require(sum(b["provider"]=="aliyun_oss" for b in catalog["backends"]) == 1, "Expected a single OSS backend")
+    require(len(shared["rules"]) == 1 and not vendor["rules"], "Shared policy changed")
+    origin = shared["rules"][0]["AllowedOrigins"]
+    require(len(origin)==1 and "*" not in origin[0] and origin[0].startswith("https://"),"Origin mismatch")
+    upload = dict(AllowedOrigins=origin, AllowedMethods=["PUT"],
+                  AllowedHeaders=["Content-Type","x-oss-meta-upload-id"],
+                  ExposeHeaders=["ETag"], MaxAgeSeconds=600)
+    def same(rule):
+        return all({v.lower() for v in rule[k] or []} == {v.lower() for v in upload[k]} for k in
+                   ["AllowedMethods","AllowedOrigins","AllowedHeaders","ExposeHeaders"])
     result = []
     for b in catalog["backends"]:
         if b["provider"] != "aliyun_oss":
             continue
         live = api("bucket-cors", b["name"])
+        require(live["source"]=="live" and live.get("revision"),"Live CORS unavailable")
+        if not any(same(r) for r in live["rules"]):
+            require(len(live["rules"])==1 and set(live["rules"][0]["AllowedMethods"])=={"HEAD","GET"}
+                    and live["rules"][0]["AllowedOrigins"]==origin, "Unexpected existing CORS policy")
+            previous = live["rules"][0]
+            data = dict(backend=b["name"], action="create", revision=live["revision"], rule=upload)
+            status,_,_ = request("POST","/ui/api/bucket-cors",json.dumps(data),auth)
+            require(status == 200, "OSS rule update HTTP %d" % status)
+            live = api("bucket-cors",b["name"])
+            require(previous in live["rules"],"Original rule missing")
+        require(live["source"]=="live" and any(same(r) for r in live["rules"]), "PUT rule missing after write")
+        require(api("bucket-cors","@all")["revision"]==shared["revision"],"Global CORS changed")
         state = next((t["state"] for t in vendor["targets"] if t["name"] == b["name"]), "unknown")
         result.append(dict(bucket=b["bucket"], region=b["region"], domain=b["custom_domain"], state=state,
                            live=live["source"], rules=live["rules"], shared=shared["rules"], vendor=vendor["rules"]))
-    return result
+    print(json.dumps(result))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        raise SystemExit(type(exc).__name__) from None

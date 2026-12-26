@@ -5,12 +5,12 @@ permissions:
   contents: read
 jobs:
   diagnostics:
-    if: github.ref == 'refs/heads/ops/check-oss-cors-6c4458e'
+    if: github.ref == 'refs/heads/ops/enable-oss-put-6c4458e'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v6
-      - name: Check live OSS rules and send unsigned OPTIONS only
+      - name: Add bucket-local PUT for the existing origin and verify preflights
         env:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
@@ -24,6 +24,5 @@ jobs:
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -p "${DEPLOY_PORT:-22}" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
-          { cat deploy/production/read-oss.py; echo; cat deploy/production/probe-oss.py; } |
-            ssh -i ~/.ssh/deploy_key -p "${DEPLOY_PORT:-22}" "$DEPLOY_USER@$DEPLOY_HOST" \
-              "python3 - '$DEPLOY_PATH' '$DEPLOY_SERVICE'"
+          ssh -i ~/.ssh/deploy_key -p "${DEPLOY_PORT:-22}" "$DEPLOY_USER@$DEPLOY_HOST" \
+            "python3 - '$DEPLOY_PATH' '$DEPLOY_SERVICE'" < deploy/production/read-oss.py | python3 deploy/production/probe-oss.py
