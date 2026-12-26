@@ -1,4 +1,4 @@
-"""Switch one OSS bucket only after a successful native signed transfer."""
+"""Add an exact PUT origin on one OSS bucket, retaining shared and local rules."""
 import http.client
 import json
 import subprocess
@@ -51,49 +51,35 @@ def main():
         if not cond:
             raise SystemExit(reason)
 
-    require(sum(b["provider"]=="aliyun_oss" for b in catalog["backends"]) == 1, "Expected a single OSS backend")
-    require(len(shared["rules"]) == 1 and not vendor["rules"], "Shared policy changed")
-    origin = shared["rules"][0]["AllowedOrigins"]
-    require(len(origin)==1 and "*" not in origin[0] and origin[0].startswith("https://"),"Origin mismatch")
-    upload = dict(AllowedOrigins=origin, AllowedMethods=["PUT"],
-                  AllowedHeaders=["Content-Type","x-oss-meta-upload-id"],
+
+    config = json.load(sys.stdin.buffer)
+    origin = config["origin"]
+    addr = urllib.parse.urlsplit(origin)
+    require(addr.hostname and origin=="https://"+addr.hostname and "*" not in origin,"Invalid origin")
+    hits=[b for b in catalog["backends"] if b["provider"]=="aliyun_oss" and
+          b["bucket"]+".oss-"+b["region"]+".aliyuncs.com"==config["host"]]
+    require(len(hits)==1 and not hits[0]["custom_domain"],"Expected one native OSS target")
+    b=hits[0]
+    live=api("bucket-cors",b["name"])
+    require(live["source"]=="live" and live.get("revision"),"Live CORS unavailable")
+    old=live["rules"]
+    def grants(r):
+        return "PUT" in r["AllowedMethods"] and origin in r["AllowedOrigins"]
+    print("Before: live rules %d; exact PUT origin present %s" % (len(old),any(map(grants, old))),file=sys.stderr)
+    if not any(map(grants,old)):
+        rule=dict(AllowedOrigins=[origin], AllowedMethods=["PUT"], AllowedHeaders=["Content-Type","x-oss-meta-upload-id"],
                   ExposeHeaders=["ETag"], MaxAgeSeconds=600)
-    def same(rule):
-        return all({v.lower() for v in rule[k] or []} == {v.lower() for v in upload[k]} for k in
-                   ["AllowedMethods","AllowedOrigins","AllowedHeaders","ExposeHeaders"])
-    result = []
-    for b in catalog["backends"]:
-        if b["provider"] != "aliyun_oss":
-            continue
-        live = api("bucket-cors", b["name"])
-        require(live["source"]=="live" and live.get("revision"),"Live CORS unavailable")
-        require(any(same(r) for r in live["rules"]), "Expected PUT rule missing")
-        require(api("bucket-cors","@all")["revision"]==shared["revision"],"Global CORS changed")
-        if b["custom_domain"]:
-            data = dict(backend=b["name"],expected_domain=b["custom_domain"],origin=origin[0])
-            status,_,raw = request("POST","/ui/api/oss-native-endpoint",json.dumps(data),auth)
-            if status != 204:
-                message = str(json.loads(raw).get("error","")) if raw.startswith(b"{") else ""
-                markers = [x for x in ["PublicEndpointForbidden","AccessDenied","SignatureDoesNotMatch",
-                    "InvalidAccessKeyId","RequestTimeTooSkewed","NoSuchBucket","cloud storage HTTP 403",
-                    "cloud storage HTTP 400","cloud storage HTTP 404","cloud storage HTTP 301","cloud storage HTTP 302",
-                    "PUT","GET","HEAD","cleanup","CORS","ETag","marker","range","origin","changed","unavailable",
-                    "failed","verification","expected","S3","timeout","context","database","backend","validate","proxy"] if x in message]
-                raise SystemExit(f"Native switch HTTP {status} {markers}")
-            print("Native switch signed PUT, exposed ETag, HEAD metadata, GET range and cleanup passed",file=sys.stderr)
-        after=api("bucket-pools")
-        require(after["tokens"] == catalog["tokens"] and after["pools"] == catalog["pools"],"Token or pool state changed")
-        b=next(v for v in after["backends"] if v["name"]==b["name"])
-        require(b["custom_domain"]=="", "Native endpoint is not active")
-        print("Native endpoint confirmed, token policies and pools unchanged",file=sys.stderr)
-        current = api("bucket-cors",b["name"])
-        require(current["source"]=="live" and current["rules"]==live["rules"],"OSS CORS rules changed")
-        state = next((t["state"] for t in vendor["targets"] if t["name"] == b["name"]), "unknown")
-        result.append(dict(bucket=b["bucket"], region=b["region"], domain=b["custom_domain"], state=state,
-                           live=live["source"], rules=live["rules"], shared=shared["rules"], vendor=vendor["rules"]))
-    print(json.dumps(result))
-
-
+        change = dict(backend=b["name"],action="create",revision=live["revision"],rule=rule)
+        status,_,_ = request("POST","/ui/api/bucket-cors",json.dumps(change),auth)
+        require(status==204, "OSS update HTTP %d" % status)
+    after=api("bucket-cors",b["name"])
+    require(after["source"]=="live" and all(r in after["rules"] for r in old) and
+            any(map(grants,after["rules"])), "CORS readback failed")
+    require(api("bucket-cors","@all")["revision"]==shared["revision"] and
+            api("bucket-cors","@aliyun_oss")["revision"]==vendor["revision"],"Shared CORS changed")
+    print("Saved exact PUT origin; earlier and shared rules unchanged",file=sys.stderr)
+    print(json.dumps([dict(bucket=b["bucket"],region=b["region"],domain=b["custom_domain"],state="readback",
+          live=after["source"],rules=after["rules"],shared=shared["rules"],vendor=vendor["rules"])]))
 if __name__ == "__main__":
     try:
         main()

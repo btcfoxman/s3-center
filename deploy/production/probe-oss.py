@@ -61,11 +61,12 @@ def check(b):
             raise SystemExit("Invalid destination")
         for method,headers in cases:
             results = Counter()
-            for origin in sorted(origins)[:12]:
+            selected = {o for r in rules if method in r["AllowedMethods"] for o in r["AllowedOrigins"]}
+            for origin in sorted(selected)[:12]:
                 origin = "https://cors-check.invalid" if origin == "*" else origin.replace("*","cors-check")
                 results[options(host,origin,method,headers)] += 1
             print("Preflight",label,method,headers,dict(results))
-            if results["200 PASS"] != len(origins):
+            if results["200 PASS"] != len(selected):
                 raise SystemExit("Preflight failed")
         control = options(host,"https://s3c-control.invalid","PUT",["content-type","x-oss-meta-upload-id"])
         print("Control unrelated origin PUT", label, control)

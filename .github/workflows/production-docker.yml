@@ -5,13 +5,14 @@ permissions:
   contents: read
 jobs:
   diagnostics:
-    if: github.ref == 'refs/heads/ops/enable-oss-put-6c4458e'
+    if: github.ref == 'refs/heads/ops/oss-client-cors-dcb070a'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v6
-      - name: Switch to verified native OSS endpoint and check browser preflights
+      - name: Add exact client origin for OSS PUT and recheck browser preflights
         env:
+          TARGET: ${{ secrets.S3C_CORS_ONETIME_B4628 }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -24,5 +25,8 @@ jobs:
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -p "${DEPLOY_PORT:-22}" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
-          ssh -i ~/.ssh/deploy_key -p "${DEPLOY_PORT:-22}" "$DEPLOY_USER@$DEPLOY_HOST" \
-            "python3 - '$DEPLOY_PATH' '$DEPLOY_SERVICE'" < deploy/production/read-oss.py | python3 deploy/production/probe-oss.py
+          test -n "$TARGET"
+          file=deploy/production/read-oss.py
+          size=$(wc -c < "$file")
+          { cat "$file"; printf '%s' "$TARGET"; } | ssh -i ~/.ssh/deploy_key -p "${DEPLOY_PORT:-22}" "$DEPLOY_USER@$DEPLOY_HOST" \
+            "python3 -c 'import sys;exec(sys.stdin.buffer.read(int(sys.argv.pop())))' '$DEPLOY_PATH' '$DEPLOY_SERVICE' '$size'" | python3 deploy/production/probe-oss.py
