@@ -84,12 +84,22 @@ func recordObjectTx(ctx context.Context, tx TxAdapter, key, backend string, size
 // in stable backend_name order.
 func DeleteObject(ctx context.Context, runner Runner, key string) ([]DeletedCopy, error) {
 	return WithTxVal(ctx, runner, func(ctx context.Context, tx TxAdapter) ([]DeletedCopy, error) {
+		if Scope(ctx) != nil {
+			if e := tx.AcquireKeyLock(ctx, key); e != nil {
+				return nil, e
+			}
+		}
 		existing, err := tx.GetExistingCopiesForUpdate(ctx, key)
 		if err != nil {
 			return nil, err
 		}
 		if len(existing) == 0 {
 			return nil, ErrObjectNotFound
+		}
+		for _, c := range existing {
+			if !Scope(ctx).Allows(c.BackendName) {
+				return nil, ErrOutsidePool
+			}
 		}
 		if err := tx.DeleteObjectCopies(ctx, key); err != nil {
 			return nil, fmt.Errorf("delete object copies: %w", err)

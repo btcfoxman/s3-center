@@ -24,6 +24,7 @@ import (
 var consoleHTML string
 
 type token struct {
+	scope    *core.StorageScope
 	buckets  map[string]struct{}
 	prefixes []string
 }
@@ -91,7 +92,13 @@ func (h *Handler) authenticate(w http.ResponseWriter, r *http.Request, scope str
 		writeError(w, http.StatusUnauthorized, "unauthorized", "有效的 Bearer Token 和权限是必需的")
 		return nil
 	}
-	t := &token{buckets: make(map[string]struct{}, len(policy.Buckets)), prefixes: policy.Prefixes}
+	scopeInfo, e := h.tokens.Scope(r.Context(), policy)
+	if e != nil {
+		writeError(w, 503, "pool_settings_unavailable", "桶池设置不可用")
+		return nil
+	}
+	*r = *r.WithContext(core.WithScope(r.Context(), scopeInfo))
+	t := &token{scope: scopeInfo, buckets: make(map[string]struct{}, len(policy.Buckets)), prefixes: policy.Prefixes}
 	for _, b := range policy.Buckets {
 		t.buckets[b] = struct{}{}
 	}
@@ -140,7 +147,7 @@ func (h *Handler) collection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t := h.authenticate(w, r, "uploads:write")
-	if t == nil || !authorizeResource(w, t, in.Bucket, strings.TrimPrefix(in.Key, "/")) {
+	if t == nil || !authorizeResource(w, t, in.Bucket, strings.TrimPrefix(strings.TrimSpace(in.Key), "/")) {
 		return
 	}
 	res, err := h.manager.Create(r.Context(), directupload.CreateRequest{Bucket: in.Bucket, Key: in.Key, Size: in.Size, ContentType: in.ContentType, IdempotencyKey: r.Header.Get("Idempotency-Key")})
@@ -229,6 +236,10 @@ func authorizeUploadSession(w http.ResponseWriter, t *token, session *core.Uploa
 	bucket, key, ok := strings.Cut(session.LogicalKey, "/")
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "invalid_session", "upload session has an invalid logical key")
+		return false
+	}
+	if !directupload.SessionAllowed(t.scope, session) {
+		writeError(w, 404, "session_not_found", "session not found")
 		return false
 	}
 	return authorizeResource(w, t, bucket, key)
@@ -396,8 +407,7 @@ func (h *Handler) multipartItem(w http.ResponseWriter, r *http.Request) {
 		writeManagerError(w, err)
 		return
 	}
-	bucket, key, ok := strings.Cut(session.LogicalKey, "/")
-	if !ok || !authorizeResource(w, t, bucket, key) {
+	if !authorizeUploadSession(w, t, session) {
 		return
 	}
 	switch {
@@ -460,6 +470,8 @@ func decodeRequest(w http.ResponseWriter, r *http.Request, out any) bool {
 func writeManagerError(w http.ResponseWriter, err error) {
 	status, code := http.StatusBadRequest, "invalid_request"
 	switch {
+	case errors.Is(err, core.ErrOutsidePool):
+		status, code = 403, "resource_forbidden"
 	case errors.Is(err, bucketcors.ErrNotReady):
 		status, code = http.StatusServiceUnavailable, "bucket_cors_pending"
 	case errors.Is(err, core.ErrNoSpaceAvailable):

@@ -4,7 +4,7 @@
   <fieldset id="ss-controls">
     <div class="ss-tabs" role="group" aria-label="设置类别">
       <button type="button" id="ss-cors-tab" aria-pressed="true">桶 CORS</button>
-      {{if .DirectUploadEnabled}}<button type="button" id="ss-token-tab" aria-pressed="false">Bearer Token</button>{{end}}
+      {{if .DirectUploadEnabled}}<button type="button" id="ss-pool-tab" aria-pressed="false">桶池管理</button><button type="button" id="ss-token-tab" aria-pressed="false">Bearer Token</button>{{end}}
       {{if .DirectUploadEnabled}}
       <button class="btn-action presign-settings-trigger" id="presign-settings-btn" type="button" aria-pressed="false" aria-controls="presign-settings-dialog"><span>临时链接</span><b id="presign-settings-chip" aria-label="当前有效期">···</b></button>
       {{end}}
@@ -36,7 +36,18 @@
       </form>
     </section>
     {{if .DirectUploadEnabled}}
-    <section id="ss-tokens" aria-label="Bearer Token 管理" hidden>
+    <section id="ss-pools" aria-label="桶池管理" hidden>
+ <div class="ss-toolbar"><h3>物理桶池</h3><button id="pool-add" type="button">新增桶池</button></div>
+ <div id="pool-list" class="ss-list"></div>
+ <form id="pool-form" hidden>
+ <div class="ss-grid"><label>桶池 ID<input id="pool-id" required pattern="[a-z0-9][a-z0-9_\-]{0,62}" placeholder="media-cn"></label>
+ <label>显示名称<input id="pool-name" maxlength="80" required></label></div>
+ <label>匹配方式<select id="pool-mode"><option value="providers">按厂商自动纳入新桶</option><option value="backends">仅指定的物理桶</option></select></label>
+ <fieldset id="pool-members" class="ss-checks"><legend>选择成员</legend></fieldset>
+ <p id="pool-preview"></p><p id="pool-users"></p>
+ <div class="ss-actions" id="pool-actions"><button type="button" class="btn-danger" id="pool-remove">删除桶池</button><button type="submit" class="ss-save">保存桶池</button></div>
+ </form></section>
+ <section id="ss-tokens" aria-label="Bearer Token 管理" hidden>
       <div class="ss-toolbar"><h3>直传 API 凭据</h3><button type="button" id="ss-token-read">重新读取</button><button type="button" id="ss-token-new" disabled>新增 Token</button></div>
       <div id="ss-token-list" class="ss-list"></div>
       <form id="ss-token-form" autocomplete="off" hidden>
@@ -46,7 +57,8 @@
         <div class="ss-secret"><input id="ss-secret" type="password" autocomplete="new-password" minlength="24" maxlength="1024"><button id="ss-generate" type="button">生成</button><button id="ss-copy" type="button">复制</button></div>
         <fieldset class="ss-checks" id="ss-scopes"><legend>API 权限</legend>{{range tokenScopes}}<label><input type="checkbox" value="{{.}}">{{.}}</label>{{end}}</fieldset>
         <fieldset class="ss-checks" id="ss-buckets"><legend>逻辑 Bucket（全部取消表示不限）</legend></fieldset>
-        <label>允许的对象前缀 <small>每行一个，留空表示不限</small><textarea id="ss-prefixes" rows="2" placeholder="results/video/"></textarea></label>
+        <fieldset class="ss-checks" id="ss-token-pools"><legend>物理桶池（可多选，取并集）</legend></fieldset><p id="ss-token-preview"></p>
+ <label>允许的对象前缀 <small>每行一个，留空表示不限</small><textarea id="ss-prefixes" rows="2" placeholder="results/video/"></textarea></label>
         <div class="ss-actions"><button class="btn-danger" type="button" id="ss-token-delete">删除 Token</button><button class="ss-save" type="submit">保存 Token</button></div>
       </form>
     </section>
@@ -150,14 +162,14 @@
     </section>
     <section id="ss-general" aria-labelledby="ss-general-heading" hidden>
       <div class="ss-panel-head">
-        <h3 id="ss-general-heading">Cloudflare 账号</h3>
-        {{if .ManagedBackendsEnabled}}<button id="account-add-btn" type="button">{{if .CloudflareOAuthEnabled}}新增 CF 身份{{else}}接入 R2 账号{{end}}</button>{{end}}
+        <h3 id="ss-general-heading">存储账号</h3>
+        {{if .ManagedBackendsEnabled}}<button id="account-add-btn" type="button">{{if .CloudflareOAuthEnabled}}新增存储账号{{else}}接入存储桶{{end}}</button>{{end}}
       </div>
       <div class="ss-accounts">
         {{range .CloudflareAccounts}}
         <article class="ss-record">
           <div>
-            <div class="ss-record-title"><strong>{{.Label}}</strong><span class="ss-state{{if .Paused}} ss-paused{{end}}">{{if .Paused}}已暂停写入{{else}}可写入{{end}}</span></div>
+            <div class="ss-record-title"><strong>{{.Provider}} · {{.Label}}</strong><span class="ss-state{{if .Paused}} ss-paused{{end}}">{{if .Paused}}已暂停写入{{else}}可写入{{end}}</span></div>
             <p>{{if .AccountIDShort}}<code>{{.AccountIDShort}}</code>{{end}}{{if .Buckets}} <span>存储桶 · {{range $i, $b := .Buckets}}{{if $i}}、{{end}}{{$b}}{{end}}</span>{{end}}</p>
           </div>
           <div class="ss-record-actions">
@@ -166,7 +178,7 @@
             {{if .ProxyEditable}}<button type="button" class="cf-proxy-edit" data-account-id="{{.AccountID}}" data-account-label="{{.Label}}" data-current-proxy="{{.Proxy}}">设置 API 代理</button>{{else}}<small>缺少 Account ID</small>{{end}}
           </div>
         </article>
-        {{else}}<p class="ss-empty">暂无已接入的 Cloudflare 账号</p>{{end}}
+        {{else}}<p class="ss-empty">暂无已接入的 存储账号</p>{{end}}
       </div>
       <details class="ss-runtime" open><summary>当前运行配置</summary>
         <dl class="ss-facts">

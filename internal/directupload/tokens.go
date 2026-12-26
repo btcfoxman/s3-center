@@ -11,6 +11,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 
 	"github.com/afreidah/s3-orchestrator/internal/config"
@@ -28,9 +29,12 @@ type TokenPolicy struct {
 	Scopes   []string `json:"scopes"`
 	Buckets  []string `json:"buckets"`
 	Prefixes []string `json:"prefixes"`
+	Pools    []string `json:"pools"`
+	owner    string
 }
 
 type storedToken struct {
+	Identity string `json:"identity,omitempty"`
 	TokenPolicy
 	Digest string `json:"digest,omitempty"`
 }
@@ -38,6 +42,9 @@ type storedToken struct {
 // A missing override follows YAML. A null override revokes that name, including
 // after restart. A policy-only edit continues to follow the configured secret.
 type TokenRegistry struct {
+	edit       sync.Mutex
+	seeds      []config.StoragePool
+	fleet      Fleet
 	configured map[string]storedToken
 	store      core.RuntimeSettingsStore
 }
@@ -50,7 +57,7 @@ func tokenDigest(raw string) string {
 func NewTokenRegistry(tokens []config.DirectUploadToken, store core.RuntimeSettingsStore) *TokenRegistry {
 	r := &TokenRegistry{configured: make(map[string]storedToken), store: store}
 	for _, t := range tokens {
-		r.configured[t.Name] = storedToken{TokenPolicy{t.Name, t.Scopes, t.Buckets, t.Prefixes}, tokenDigest(t.Token)}
+		r.configured[t.Name] = storedToken{TokenPolicy: TokenPolicy{Name: t.Name, Scopes: t.Scopes, Buckets: t.Buckets, Prefixes: t.Prefixes, Pools: t.Pools}, Digest: tokenDigest(t.Token)}
 	}
 	return r
 }
@@ -111,6 +118,7 @@ func (r *TokenRegistry) Authenticate(ctx context.Context, raw, scope string) (*T
 	for _, entry := range state.effective {
 		if subtle.ConstantTimeCompare([]byte(digest), []byte(entry.Digest)) == 1 && slices.Contains(entry.Scopes, scope) {
 			policy := entry.TokenPolicy
+			policy.owner = entry.ownerID()
 			matched = &policy
 		}
 	}
@@ -143,6 +151,8 @@ type TokenChange struct {
 }
 
 func (r *TokenRegistry) Change(ctx context.Context, in *TokenChange, buckets []string) error {
+	r.edit.Lock()
+	defer r.edit.Unlock()
 	atomic, ok := r.store.(interface {
 		CompareAndSwapRuntimeSetting(context.Context, string, string, string) (bool, error)
 	})
@@ -173,7 +183,30 @@ func (r *TokenRegistry) Change(ctx context.Context, in *TokenChange, buckets []s
 		if _, taken := state.effective[in.Policy.Name]; taken && (in.Action == "create" || in.Policy.Name != in.OriginalName) {
 			return fmt.Errorf("%w：名称已存在", ErrTokenPolicy)
 		}
+		if in.Policy.Pools == nil && exists {
+			in.Policy.Pools = current.Pools
+		}
+		if len(in.Policy.Pools) == 0 && (!exists || len(current.Pools) > 0) {
+			return ErrTokenPolicy
+		}
+		pools, _, err := r.Pools(ctx)
+		if err != nil {
+			return err
+		}
+		for _, id := range in.Policy.Pools {
+			if _, ok := pools[id]; !ok {
+				return ErrTokenPolicy
+			}
+		}
 		entry := storedToken{TokenPolicy: in.Policy}
+		if exists {
+			entry.Identity = current.ownerID()
+		} else {
+			entry.Identity, err = newID()
+			if err != nil {
+				return err
+			}
+		}
 		switch {
 		case in.Secret != "":
 			entry.Digest = tokenDigest(in.Secret)

@@ -123,6 +123,11 @@ func (s *Store) ListObjects(ctx context.Context, prefix, startAfter string, maxK
 
 	escapedPrefix := likeEscaper.Replace(prefix)
 
+	var allowed any
+	if sc := core.Scope(ctx); sc != nil {
+		data, _ := json.Marshal(sc.Backends)
+		allowed = string(data)
+	}
 	// Subquery with GROUP BY + MIN(rowid) replaces DISTINCT ON (object_key).
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT ol.object_key, ol.backend_name, ol.size_bytes, ol.created_at
@@ -131,11 +136,11 @@ func (s *Store) ListObjects(ctx context.Context, prefix, startAfter string, maxK
 			SELECT object_key, MIN(rowid) AS min_rowid
 			FROM object_locations
 			WHERE object_key LIKE ? || '%' ESCAPE '\'
-			  AND object_key > ?
+			  AND object_key > ? AND (? IS NULL OR backend_name IN (SELECT value FROM json_each(?)))
 			GROUP BY object_key
 		) dedup ON ol.rowid = dedup.min_rowid
 		ORDER BY ol.object_key
-		LIMIT ?`, escapedPrefix, startAfter, maxKeys+1)
+		LIMIT ?`, escapedPrefix, startAfter, allowed, allowed, maxKeys+1)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list objects: %w", err)
 	}

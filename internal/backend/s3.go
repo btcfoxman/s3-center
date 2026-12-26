@@ -125,7 +125,19 @@ type ObjectBackend interface {
 // -------------------------------------------------------------------------
 
 // S3Backend implements ObjectBackend using AWS SDK v2.
+func ProviderOf(b ObjectBackend) string {
+	if w, ok := b.(interface{ Unwrap() ObjectBackend }); ok {
+		b = w.Unwrap()
+	}
+	if v, ok := b.(interface{ ProviderName() string }); ok {
+		return v.ProviderName()
+	}
+	return ""
+}
+func (b *S3Backend) ProviderName() string { return b.provider }
+
 type S3Backend struct {
+	provider        string
 	client          *s3.Client
 	bucket          string
 	name            string
@@ -202,7 +214,7 @@ func NewS3Backend(ctx context.Context, cfg *config.BackendConfig) (*S3Backend, e
 		unsignedPayload = false
 	}
 
-	return &S3Backend{
+	return &S3Backend{provider: cfg.Provider,
 		client:          client,
 		bucket:          cfg.Bucket,
 		name:            cfg.Name,

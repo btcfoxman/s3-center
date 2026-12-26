@@ -17,7 +17,7 @@ func TestTokenPolicyRotationRevocationAndStaleEdits(t *testing.T) {
 	if err != nil || len(list) != 1 {
 		t.Fatal("missing configured credential", err)
 	}
-	policy := TokenPolicy{"existing", []string{"uploads:read"}, buckets, []string{"results/"}}
+	policy := TokenPolicy{"existing", []string{"uploads:read"}, buckets, []string{"results/"}, nil, ""}
 	edit := TokenChange{Action: "update", OriginalName: "existing", Revision: rev, Policy: policy}
 	if err := registry.Change(ctx, &edit, buckets); err != nil {
 		t.Fatal(err)

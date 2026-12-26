@@ -169,7 +169,15 @@ func (s *Store) CommitUpload(ctx context.Context, id string, actual int64, etag 
 				rows.Close()
 				return err
 			}
+			if !core.Scope(ctx).Allows(d.BackendName) {
+				rows.Close()
+				return core.ErrOutsidePool
+			}
 			displaced = append(displaced, d)
+		}
+		if e := rows.Err(); e != nil {
+			rows.Close()
+			return e
 		}
 		rows.Close()
 		if _, err = tx.ExecContext(ctx, `DELETE FROM object_locations WHERE object_key=?`, u.LogicalKey); err != nil {

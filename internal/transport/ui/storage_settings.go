@@ -16,6 +16,7 @@ import (
 
 	"github.com/afreidah/s3-orchestrator/internal/backend"
 	"github.com/afreidah/s3-orchestrator/internal/bucketcors"
+	"github.com/afreidah/s3-orchestrator/internal/config"
 	"github.com/afreidah/s3-orchestrator/internal/directupload"
 	"github.com/afreidah/s3-orchestrator/internal/observe/audit"
 	"github.com/afreidah/s3-orchestrator/internal/store/core"
@@ -200,7 +201,8 @@ func (h *Handler) handleBucketCORS(w http.ResponseWriter, r *http.Request) {
 		targets := make([]map[string]string, 0)
 		for _, name := range h.corsFleet.BackendOrder() {
 			if t, ok := h.corsBackend(name); ok {
-				targets = append(targets, map[string]string{"name": name, "bucket": t.CORSBucket()})
+				be, _ := h.corsFleet.GetBackend(name)
+				targets = append(targets, map[string]string{"name": name, "bucket": t.CORSBucket(), "provider": backend.ProviderOf(be)})
 			}
 		}
 		httputil.WriteJSON(w, 200, map[string]any{"backends": targets, "shared": h.backendManagement != nil && h.backendManagement.SharedCORS != nil})
@@ -210,7 +212,7 @@ func (h *Handler) handleBucketCORS(w http.ResponseWriter, r *http.Request) {
 	if !settingsPost(w, r, &change) {
 		return
 	}
-	if change.Backend == "@all" {
+	if slices.Contains([]string{"@all", "@cloudflare_r2", "@aliyun_oss", "@tencent_cos"}, change.Backend) {
 		h.sharedCORSSettings(w, r, &change)
 		return
 	}
@@ -289,7 +291,7 @@ func (h *Handler) handleBucketCORS(w http.ResponseWriter, r *http.Request) {
 		var shared bucketcors.Policy
 		if h.backendManagement != nil && h.backendManagement.SharedCORS != nil {
 			var err error
-			shared, err = h.backendManagement.SharedCORS.Policy(ctx)
+			shared, err = h.backendManagement.SharedCORS.Effective(ctx, target)
 			if err != nil {
 				return err
 			}
@@ -302,6 +304,11 @@ func (h *Handler) handleBucketCORS(w http.ResponseWriter, r *http.Request) {
 			return errCORSConflict
 		}
 		rules := snapshot.Rules
+		if h.backendManagement != nil && h.backendManagement.SharedCORS != nil {
+			if e := h.backendManagement.SharedCORS.RestoreIDs(ctx, target, rules); e != nil {
+				return e
+			}
+		}
 		if change.Action == "create" {
 			rules = append(rules, change.Rule)
 		} else {
@@ -321,6 +328,11 @@ func (h *Handler) handleBucketCORS(w http.ResponseWriter, r *http.Request) {
 		rules = bucketcors.Merge(rules, shared)
 		if err := target.WriteCORS(ctx, change.CloudflareToken, rules); err != nil {
 			return err
+		}
+		if h.backendManagement != nil && h.backendManagement.SharedCORS != nil {
+			if e := h.backendManagement.SharedCORS.RememberIDs(ctx, target, rules); e != nil {
+				return e
+			}
 		}
 		written = corsSnapshot{Rules: rules, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}
 		return nil
@@ -344,6 +356,9 @@ func (h *Handler) sharedCORSSettings(w http.ResponseWriter, r *http.Request, c *
 		return
 	}
 	svc := h.backendManagement.SharedCORS
+	if c.Backend != "@all" {
+		svc = svc.ForProvider(strings.TrimPrefix(c.Backend, "@"))
+	}
 	ctx := r.Context()
 	switch c.Action {
 	case "read":
@@ -416,4 +431,49 @@ func validateCORSRule(r *types.CORSRule) error {
 		return errors.New("缓存秒数必须大于或等于 0")
 	}
 	return nil
+}
+
+func (h *Handler) handlePools(w http.ResponseWriter, r *http.Request) {
+	settingsHeaders(w)
+	if h.tokens == nil {
+		httputil.WriteJSONError(w, 503, "直传未启用")
+		return
+	}
+	ctx := r.Context()
+	if r.Method != "GET" {
+		var in struct {
+			Action   string             `json:"action"`
+			Revision string             `json:"revision"`
+			Pool     config.StoragePool `json:"pool"`
+		}
+		if !settingsPost(w, r, &in) {
+			return
+		}
+		if e := h.tokens.ChangePool(ctx, in.Action, in.Revision, in.Pool); e != nil {
+			status := 400
+			msg := "请检查桶池 ID、名称或成员"
+			if errors.Is(e, directupload.ErrTokenConflict) {
+				status = 409
+				msg = "桶池已变更或仍有 Token 引用"
+			}
+			if errors.Is(e, directupload.ErrTokenStore) {
+				status = 503
+				msg = "桶池存储不可用"
+			}
+			httputil.WriteJSONError(w, status, msg)
+			return
+		}
+		audit.Log(ctx, "storage.pool.changed", slog.String("action", in.Action), slog.String("pool", in.Pool.ID))
+	}
+	pools, raw, e := h.tokens.Pools(ctx)
+	tokens, _, te := h.tokens.List(ctx)
+	if e != nil || te != nil {
+		httputil.WriteJSONError(w, 503, "读取桶池失败")
+		return
+	}
+	var backends any
+	if h.backendManagement != nil {
+		backends = h.backendManagement.List()
+	}
+	httputil.WriteJSON(w, 200, map[string]any{"revision": directupload.PoolRevision(raw), "pools": pools, "backends": backends, "readonly": h.tokens.ReadOnlyPools(), "tokens": tokens})
 }

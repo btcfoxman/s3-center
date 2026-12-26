@@ -62,6 +62,7 @@ var uiAPIRoutes = []uiAPIRoute{
 	{"/api/r2-account-state", func(h *Handler) http.HandlerFunc { return h.handleAPIR2AccountState }, quotaTrackingNone, ""},
 	{"/api/lifecycle-policies", func(h *Handler) http.HandlerFunc { return h.handleAPILifecyclePolicies }, quotaTrackingNone, ""},
 	{"/api/presign-settings", func(h *Handler) http.HandlerFunc { return h.handleAPIPresignSettings }, quotaTrackingNone, ""},
+	{"/api/bucket-pools", func(h *Handler) http.HandlerFunc { return h.handlePools }, quotaTrackingNone, ""},
 	{"/api/token-settings", func(h *Handler) http.HandlerFunc { return h.handleTokenSettings }, quotaTrackingNone, ""},
 	{"/api/bucket-cors", func(h *Handler) http.HandlerFunc { return h.handleBucketCORS }, quotaTrackingTracked,
 		"bucket policy management calls operate on the provider control plane outside object quota accounting"},

@@ -1,0 +1,77 @@
+"""Exercise the embedded admin UI in a clean browser with fixture-only APIs."""
+import os
+from pathlib import Path
+from urllib.parse import urlparse
+
+from playwright.sync_api import sync_playwright
+
+static = Path("internal/transport/ui/static").resolve()
+fixture = Path(os.environ["S3C_TEST_DASHBOARD"])
+catalog = {
+    "revision": "test", "tokens": [], "readonly": {"oss-only": True},
+    "pools": {"oss-only": {"id": "oss-only", "name": "OSS", "providers": ["aliyun_oss"]}},
+    "backends": [{"provider": "aliyun_oss", "bucket": "media", "name": "test-oss"}],
+}
+writes = []
+
+
+def respond(route):
+    req = route.request
+    path = urlparse(req.url).path
+    if path == "/ui/":
+        return route.fulfill(path=fixture, content_type="text/html; charset=utf-8")
+    if path.startswith("/ui/static/"):
+        file = static / Path(path).name
+        if file.is_file():
+            return route.fulfill(path=file)
+    if req.method == "POST":
+        writes.append(req.post_data_json)
+    if path.endswith("/bucket-pools"):
+        return route.fulfill(json=catalog)
+    if path.endswith("/token-settings"):
+        return route.fulfill(json={"revision": "test", "buckets": ["assets"], "tokens": []})
+    if path.endswith("/bucket-cors"):
+        return route.fulfill(json={"shared": True, "backends": catalog["backends"],
+                                   "rules": [], "source": "shared", "targets": []})
+    return route.fulfill(json={})
+
+
+with sync_playwright() as pw:
+    browser = pw.chromium.launch(channel=os.getenv("S3C_BROWSER") or None)
+    page = browser.new_page()
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.route("**/*", respond)
+    page.set_default_timeout(4000)
+    page.goto("https://s3c.test/ui/")
+    page.click("#storage-settings-btn")
+    page.select_option("#ss-backend", "@aliyun_oss")
+    page.click("#ss-pool-tab")
+    page.click("#pool-add")
+    page.fill("#pool-id", "private")
+    page.fill("#pool-name", "Private")
+    page.select_option("#pool-mode", "backends")
+    page.check("#pool-members input")
+    assert "media" in page.inner_text("#pool-preview")
+    page.click("#pool-actions button[type=submit]")
+    page.click("#ss-token-tab")
+    assert writes[-1]["pool"]["backends"] == ["test-oss"]
+    page.click("#ss-token-new")
+    page.fill("#ss-name", "example")
+    page.click("#ss-generate")
+    page.locator("#ss-scopes input").first.check()
+    page.check("#ss-token-pools input")
+    assert "media" in page.inner_text("#ss-token-preview")
+    page.click("#ss-token-form button[type=submit]")
+    page.click("#ss-general-tab")
+    assert writes[-1]["policy"]["pools"] == ["oss-only"]
+    page.click("#account-add-btn")
+    for provider in ("aliyun_oss", "tencent_cos", "cloudflare_r2"):
+        page.select_option("#cloud-provider", provider)
+        page.click("#manual-tab")
+        assert page.is_visible("input[name=region]") == (provider != "cloudflare_r2"), (provider,errors)
+        page.click("#oauth-tab")
+        assert page.is_visible("#oauth-start")
+    assert not errors, errors
+    browser.close()
+    print("Storage UI smoke test passed")

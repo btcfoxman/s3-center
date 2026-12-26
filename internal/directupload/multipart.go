@@ -67,7 +67,7 @@ func (m *Manager) PresignMultipartPart(ctx context.Context, id string, partNumbe
 	if partNumber < 1 || partNumber > 10000 {
 		return nil, fmt.Errorf("part_number must be between 1 and 10000")
 	}
-	session, err := m.store.GetUploadSession(ctx, id)
+	session, err := m.Get(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +95,7 @@ func (m *Manager) CompleteMultipart(ctx context.Context, id string, parts []back
 	if err := validateCompletedParts(parts); err != nil {
 		return nil, err
 	}
-	session, err := m.store.GetUploadSession(ctx, id)
+	session, err := m.Get(ctx, id)
 	if err != nil {
 		return nil, err
 	}

@@ -1,5 +1,6 @@
 (() => {
   'use strict';
+  const cloudLabels={cloudflare_r2:'Cloudflare R2',aliyun_oss:'阿里云 OSS',tencent_cos:'腾讯云 COS'};
   const el = id => document.getElementById(id);
   const dialog = el('storage-settings');
   const trigger = el('storage-settings-btn');
@@ -67,7 +68,7 @@
   function fillRule(index) {
     ruleIndex = index;
     const isNew = index === null;
-    const rule = isNew ? {AllowedMethods:['PUT'], AllowedHeaders:['Content-Type','x-amz-meta-upload-id'], ExposeHeaders:['ETag'], MaxAgeSeconds:600} : cors.rules[index];
+    const rule = isNew ? {AllowedMethods:['PUT'], AllowedHeaders:['Content-Type','x-amz-meta-upload-id','x-oss-meta-upload-id','x-cos-meta-upload-id'], ExposeHeaders:['ETag'], MaxAgeSeconds:600} : cors.rules[index];
     if (isNew) clearSelection('ss-cors-list');
     el('ss-cors-form').hidden = false;
     const editable = cors.source === 'live' || cors.source === 'shared';
@@ -88,8 +89,8 @@
     return request('bucket-cors', {backend:bucket.value, cloudflare_token:el('ss-cf-token').value, action, ...extra});
   }
   async function readRules() {
-    const shared = bucket.value === '@all';
-    el('ss-cf-auth').hidden = shared;
+    const shared = bucket.value.startsWith('@');
+    el('ss-cf-auth').hidden = shared || ['aliyun_oss','tencent_cos'].includes(bucket.selectedOptions[0]?.dataset.provider);
     el('ss-cors-sync').hidden = !sharedAvailable;
     const targets = el('ss-cors-targets');
     targets.replaceChildren();
@@ -104,7 +105,7 @@
     cors = await corsRequest('read');
     const editable = cors.source === 'live' || cors.source === 'shared';
     const observed = cors.observed_at && new Date(cors.observed_at).toLocaleString();
-    el('ss-cors-source').textContent = shared ? '共享规则适用于所有已接入的存储桶，新桶接入时自动同步。'
+    el('ss-cors-source').textContent = shared ? '共享规则适用于所选范围，新桶接入时自动同步。'
       : editable ? '已从存储桶读取实时规则。'
       : observed ? '只读 · 最近同步于 ' + observed + '。连接管理凭据可刷新并编辑。'
       : '连接管理凭据后，可查看和编辑这个桶的跨域规则。';
@@ -138,12 +139,12 @@
     el('ss-cors-new').disabled = true;
     const result = await request('bucket-cors');
     sharedAvailable = result.shared;
-    if (sharedAvailable) bucket.add(new Option('所有桶（含后续新增）', '@all'));
-    result.backends.forEach(b => bucket.add(new Option(b.bucket + ' · ' + b.name, b.name)));
+    if (sharedAvailable) {bucket.add(new Option('所有桶（含后续新增）', '@all'));for(const [id,label] of Object.entries(cloudLabels))bucket.add(new Option(label+' · 所有桶','@'+id));}
+    result.backends.forEach(b => {const o=new Option((cloudLabels[b.provider]||'S3')+' · '+b.bucket + ' · ' + b.name, b.name);o.dataset.provider=b.provider;bucket.add(o)});
     return readRules();
   }
   const sections = {
-    'ss-cors':'ss-cors-tab', 'ss-tokens':'ss-token-tab', 'ss-life':'ss-life-tab',
+    'ss-cors':'ss-cors-tab', 'ss-tokens':'ss-token-tab','ss-pools':'ss-pool-tab', 'ss-life':'ss-life-tab',
     'ss-general':'ss-general-tab', 'presign-settings-dialog':'presign-settings-btn'
   };
   function tab(current) {
@@ -175,9 +176,9 @@
   };
   el('ss-cors-read').onclick = () => run(readRules);
   el('ss-cors-sync').onclick = () => run(async () => {
-    await corsRequest(bucket.value === '@all' ? 'sync' : 'sync_shared');
+    await corsRequest(bucket.value.startsWith('@') ? 'sync' : 'sync_shared');
     await readRules();
-    return bucket.value === '@all' ? '已检查各桶同步状态。' : '已回读并核验共享规则。';
+    return bucket.value.startsWith('@') ? '已检查各桶同步状态。' : '已回读并核验共享规则。';
   });
   el('ss-cf-connect').onclick = () => {
     if (!el('ss-cf-token').value.trim()) { el('ss-cf-token').focus(); return; }
@@ -188,7 +189,7 @@
     await corsRequest(action, {revision:cors.revision, index:ruleIndex, rule});
     try { await readRules(); }
     catch (error) { throw new Error('已提交，请重新读取规则。' + error.message); }
-    return bucket.value === '@all' ? '已保存共享规则，各桶的核验结果见上方。' : '已更新桶 CORS。';
+    return bucket.value.startsWith('@') ? '已保存共享规则，各桶的核验结果见上方。' : '已更新桶 CORS。';
   }
   el('ss-cors-form').onsubmit = event => {
     event.preventDefault();
@@ -206,12 +207,66 @@
   };
 
   if (!tokenTab) return;
+  let catalog, editing;
+  function choices(id,items,selected) {
+    const field=el(id);
+    field.querySelectorAll('label').forEach(n=>n.remove());
+    for(const [value,title] of items) {
+      const label=document.createElement('label'), input=document.createElement('input');
+      input.type='checkbox'; input.value=value; label.append(input,title); field.append(label);
+    }
+    check(id,selected);
+  }
+  const members=p=>(catalog.backends||[]).filter(b=>p?.providers?.includes(b.provider)||p?.backends?.includes(b.name));
+  const users=p=>catalog.tokens.filter(t=>t.pools?.includes(p.id)).map(t=>t.name);
+  const backendTitle=b=>[cloudLabels[b.provider]||'S3',b.account_label||b.account_id,b.region,b.bucket,b.paused?'已暂停':'',b.admissible_bytes?Math.round(b.admissible_bytes/1048576)+' MiB':'不限额'].filter(Boolean).join(' · ');
+  function preview(){
+    const matched=members({[el('pool-mode').value]:values('pool-members')});
+    el('pool-preview').textContent='匹配 '+matched.length+' 个桶 · '+(matched.map(backendTitle).join('，')||'当前无法分配');
+  }
+  function editPool(p){
+    editing=p;
+    const fixed=!!catalog.readonly[p?.id];
+    el('pool-form').hidden=false;
+    el('pool-id').value=p?.id||'';el('pool-id').readOnly=!!p;
+    el('pool-name').value=p?.name||'';el('pool-name').readOnly=fixed;
+    el('pool-mode').value=p?.backends?.length?'backends':'providers';
+    el('pool-mode').disabled=el('pool-members').disabled=fixed;
+    el('pool-actions').hidden=fixed;
+    el('pool-remove').hidden=!p;
+    el('pool-users').textContent='关联 Token · '+(p&&users(p).join('，')||'无');
+    el('pool-mode').onchange();
+  }
+  el('pool-mode').onchange=()=>{
+    const key=el('pool-mode').value;
+    choices('pool-members',key==='providers'?Object.entries(cloudLabels):(catalog.backends||[]).map(b=>[b.name,backendTitle(b)]),editing?.[key]);
+    preview();
+  };
+  el('pool-members').onchange=preview;
+  async function refreshPools(data){
+    catalog=await request('bucket-pools',data);
+    const list=el('pool-list');list.replaceChildren();el('pool-form').hidden=true;
+    for(const p of Object.values(catalog.pools)) row(list,p.name,p.id+' · '+members(p).length+' 个桶 · '+users(p).length+' 个 Token',()=>editPool(p));
+  }
+  el('ss-pool-tab').onclick=()=>run(()=>{tab('ss-pools');return refreshPools()});
+  el('pool-add').onclick=()=>editPool(null);
+  el('pool-remove').onclick=()=>{if(confirm('确认删除桶池？不会删除物理桶。'))run(()=>refreshPools({action:'delete',revision:catalog.revision,pool:editing}))};
+  el('pool-form').onsubmit=e=>{
+    e.preventDefault();
+    const pool={id:el('pool-id').value,name:el('pool-name').value,[el('pool-mode').value]:values('pool-members')};
+    if(editing&&users(editing).length&&!confirm('将立即影响 '+users(editing).join('，')+'，确认保存？'))return;
+    run(()=>refreshPools({action:editing?'update':'create',revision:catalog.revision,pool}));
+  };
+  el('ss-token-pools').onchange=()=>{
+    const names=new Set(values('ss-token-pools').flatMap(id=>members(catalog.pools[id]).map(b=>b.bucket+' ('+b.name+')')));
+    el('ss-token-preview').textContent='授权物理桶 · '+([...names].join('，')||'无匹配桶');
+  };
   function renderTokens(result) {
     tokens = result;
     const list = el('ss-token-list');
     list.replaceChildren();
     for (const policy of tokens.tokens) {
-      row(list, policy.name, (policy.buckets || []).join(', ') || '全部逻辑 Bucket', () => editToken(policy));
+      row(list, policy.name+' · '+(policy.pools?.join(' + ')||'原有存储'), (policy.buckets || []).join(', ') || '全部逻辑 Bucket', () => editToken(policy));
     }
     if (!tokens.tokens.length) list.textContent = '当前没有可用的直传 Token。';
     const group = el('ss-buckets');
@@ -232,7 +287,7 @@
     el('ss-token-form').hidden = true;
     el('ss-token-new').disabled = true;
     el('ss-token-list').replaceChildren();
-    renderTokens(await request('token-settings'));
+    await refreshPools();renderTokens(await request('token-settings'));
   }
   function editToken(policy) {
     originalName = policy?.name ?? null;
@@ -246,6 +301,8 @@
     el('ss-prefixes').value = (policy?.prefixes || []).join('\n');
     check('ss-scopes', policy?.scopes);
     check('ss-buckets', policy?.buckets);
+    choices('ss-token-pools',Object.values(catalog.pools).map(p=>[p.id,p.name]),policy?.pools|| (policy?['r2-only']:[]));
+    el('ss-token-pools').onchange();
     el('ss-token-delete').hidden = !policy;
     el('ss-name').focus();
   }
@@ -270,7 +327,8 @@
   }
   el('ss-token-form').onsubmit = event => {
     event.preventDefault();
-    const policy = {name:el('ss-name').value.trim(), scopes:values('ss-scopes'), buckets:values('ss-buckets'), prefixes:lines(el('ss-prefixes').value)};
+    if(!values('ss-token-pools').length)return message('请选择物理桶池',true);
+    const policy = {pools:values('ss-token-pools'),name:el('ss-name').value.trim(), scopes:values('ss-scopes'), buckets:values('ss-buckets'), prefixes:lines(el('ss-prefixes').value)};
     run(() => saveToken(originalName === null ? 'create' : 'update',policy));
   };
   el('ss-token-delete').onclick = () => {

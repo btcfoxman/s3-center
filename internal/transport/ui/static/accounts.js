@@ -32,6 +32,23 @@
   const cancelButton = document.getElementById('account-cancel');
   const manualForm = document.getElementById('account-form');
   let pollTimer = 0;
+  const provider=document.getElementById('cloud-provider');
+  function configureCloud(){
+    const cloud=provider.value!=='cloudflare_r2';
+    dialog.querySelectorAll('[data-cloud]').forEach(n=>{n.hidden=!cloud});
+    dialog.querySelectorAll('[data-r2]').forEach(n=>{n.hidden=cloud});
+    manualForm.elements.region.required=cloud;
+    const badge=dialog.querySelector('.oauth-identity-mark');
+    if(badge)badge.textContent=cloud?(provider.value==='aliyun_oss'?'OSS':'COS'):'CF';
+  }
+  function cloudFields(form){
+    if(provider.value==='cloudflare_r2')return {};
+    return {custom_domain:form.elements.custom_domain.value.trim(),quota_bytes:Number(form.elements.quota.value)*1073741824};
+  }
+  if(provider){
+    configureCloud();
+    provider.onchange=()=>{manualForm.reset();resetOAuthFlow();configureCloud()};
+  }
 
   function selectTab(panelID) {
     if (!dialog) return;
@@ -54,7 +71,7 @@
 
   if (openButton && dialog) {
     openButton.addEventListener('click', function () {
-      resetOAuthFlow();
+      provider.disabled=false;configureCloud();resetOAuthFlow();
       if (dialog.dataset.oauthEnabled === 'true') selectTab('oauth-panel');
       dialog.showModal();
       dialog.scrollTop = 0;
@@ -78,9 +95,9 @@
       event.preventDefault();
       const values = new FormData(manualForm);
       submitButton.disabled = true;
-      setStatus(status, 'checking', '正在通过指定出口验证 R2 Bucket…');
+      setStatus(status, 'checking', '正在通过指定出口验证 Bucket…');
       postJSON('api/r2-accounts', {
-        name: values.get('name'), account_label: values.get('account_label'),
+        ...cloudFields(manualForm),provider:provider.value,region:values.get('region'),name: values.get('name'), account_label: values.get('account_label'),
         account_id: values.get('account_id'), jurisdiction: values.get('jurisdiction'),
         bucket: values.get('bucket'), access_key_id: values.get('access_key_id'),
         secret_access_key: values.get('secret_access_key'), proxy_url: values.get('proxy_url'),
@@ -121,7 +138,7 @@
     oauthLaunchButton.addEventListener('click', function () {
       if (!connectorURL) return;
       window.location.href = connectorURL;
-      setStatus(oauthStatus, 'checking', '已请求启动 Connector 2.1，等待专用 Chrome 出口验证…');
+      setStatus(oauthStatus, 'checking', '已请求启动 Connector 2.2，等待专用 Chrome 出口验证…');
       schedulePoll(700);
     });
   }
@@ -133,7 +150,7 @@
       oauthStartButton.disabled = true;
       setStatus(oauthStatus, 'checking', '正在创建一次性登录通道…');
       postJSON('api/cloudflare-onboarding/start', {
-        account_id: oauthExistingAccount.value,
+        provider:provider.value,account_id: oauthExistingAccount.value,
         identity_label: oauthIdentityLabel.value,
         proxy_url: oauthProxyURL.disabled ? '' : oauthProxyURL.value
       }).then(function (body) {
@@ -143,8 +160,8 @@
         oauthSessionBox.hidden = false;
         oauthLaunchButton.disabled = false;
         oauthSessionState.textContent = '通道已创建';
-        oauthRouteLabel.textContent = body.session.proxy + ' → Cloudflare Token Wizard';
-        setStatus(oauthStatus, 'success', '通道有效期至 ' + new Date(body.session.expires_at).toLocaleTimeString() + '。点击上方按钮启动原生隔离浏览器与官方预填 Token 页面。');
+        oauthRouteLabel.textContent = body.session.proxy + ' → 官方授权';
+        setStatus(oauthStatus, 'success', '通道有效期至 ' + new Date(body.session.expires_at).toLocaleTimeString() + '。点击上方按钮启动原生隔离浏览器与云平台官方页面。');
         oauthSessionBox.scrollIntoView({behavior: 'smooth', block: 'nearest'});
         schedulePoll(1200);
       }).catch(function (error) {
@@ -163,7 +180,7 @@
       oauthBucket.disabled = true;
       setStatus(oauthStatus, 'checking', '正在同步共享 CORS 规则并验证连接。首次接入还会创建桶级凭据，请稍候…');
       postJSON('api/cloudflare-onboarding/complete', {
-        session_id: sessionID, account_id: oauthAccount.value, bucket: oauthBucket.value,
+        ...cloudFields(oauthCompleteForm),session_id: sessionID, account_id: oauthAccount.value, bucket: oauthBucket.value,
         backend_name: document.getElementById('oauth-backend-name').value,
         warning_percent: Number(oauthWarning.value)
       }).then(function (body) {
@@ -183,6 +200,8 @@
       if (!dialog || !oauthStartForm) return;
       resetOAuthFlow();
       oauthExistingAccount.value = button.dataset.accountId || '';
+      provider.value=oauthExistingAccount.value.startsWith('oss-')?'aliyun_oss':oauthExistingAccount.value.startsWith('cos-')?'tencent_cos':'cloudflare_r2';
+      provider.disabled=true;configureCloud();
       oauthIdentityLabel.value = button.dataset.accountLabel || 'Cloudflare R2 identity';
       oauthProxyURL.value = '';
       oauthProxyURL.disabled = true;
@@ -201,7 +220,7 @@
     connectorURL = '';
     discoveredAccounts = [];
     if (!oauthStartForm) return;
-    oauthStartForm.reset();
+    oauthStartForm.reset();oauthCompleteForm.reset();
     oauthExistingAccount.value = '';
     oauthProxyURL.disabled = false;
     oauthProxyURL.placeholder = 'http://user:pass@203.0.113.10:8080';
@@ -222,8 +241,8 @@
 
   function showCompleted(warning) {
     const message = warning
-      ? 'Bucket 已接入，但临时引导 Token 自动撤销失败，请在 Cloudflare 中手动撤销。'
-      : '账号已同步，所选 Bucket 已接入，临时引导 Token 已撤销。正在刷新…';
+      ? 'Bucket 已接入。'+warning
+      : '账号已同步，所选 Bucket 已接入，引导会话已清除。正在刷新…';
     setStatus(oauthStatus, warning ? 'error' : 'success', message);
     window.clearTimeout(pollTimer);
     pollTimer = window.setTimeout(function () { location.reload(); }, warning ? 5000 : 850);
@@ -270,13 +289,13 @@
       discovering: '验证并发现资源', authorized: '引导完成', provisioning: '创建凭据', complete: '接入完成', error: '发生错误'
     };
     oauthSessionState.textContent = labels[session.status] || session.status;
-    if (session.exit_ip) oauthRouteLabel.textContent = session.proxy + ' · EXIT ' + session.exit_ip + ' → Cloudflare Token Wizard';
+    if (session.exit_ip) oauthRouteLabel.textContent = session.proxy + ' · EXIT ' + session.exit_ip + ' → 官方授权';
     if (session.status === 'error') {
       setStatus(oauthStatus, 'error', session.error || '授权失败，请重试。');
       return;
     }
-    if (session.status === 'waiting_authorization') setStatus(oauthStatus, 'checking', session.error || '专用 Chrome 出口验证成功。请在 Cloudflare 官方页创建临时引导 Token，再将 Token 与 Account 页面地址粘贴回本机控制页。');
-    if (session.status === 'discovering') setStatus(oauthStatus, 'checking', '正在经同一代理验证引导 Token，并读取账号与 R2 Bucket…');
+    if (session.status === 'waiting_authorization') setStatus(oauthStatus, 'checking', session.error || '专用 Chrome 出口验证成功。请在云官网登录，按照本机控制页提示导入引导凭据。');
+    if (session.status === 'discovering') setStatus(oauthStatus, 'checking', '正在经同一代理验证引导 Token，并读取账号与 Bucket…');
     if (session.status === 'authorized') {
       discoveredAccounts = session.accounts || [];
       renderAccounts();
@@ -305,7 +324,7 @@
     (account && account.buckets || []).forEach(function (bucket) {
       const option = document.createElement('option');
       option.value = bucket.name;
-      option.textContent = bucket.name + ' · ' + (bucket.jurisdiction || 'default');
+      option.textContent = bucket.name + ' · ' + (bucket.location || bucket.jurisdiction || 'default');
       oauthBucket.appendChild(option);
     });
     oauthCompleteButton.disabled = oauthBucket.options.length === 0;
@@ -337,13 +356,13 @@
         accountStateLabel.textContent = button.dataset.accountLabel || button.dataset.accountId || '';
         accountStateTitle.textContent = shouldPause ? '暂停账号写入' : '恢复账号写入';
         accountStateDescription.textContent = shouldPause
-          ? '该账号下的全部 R2 Bucket 将立即退出新对象调度。'
-          : '该账号下的全部 R2 Bucket 将重新进入新对象调度。';
+          ? '该账号下的全部 Bucket 将立即退出新对象调度。'
+          : '该账号下的全部 Bucket 将重新进入新对象调度。';
         const impact = accountStateDialog.querySelectorAll('.account-state-impact div');
         const messages = shouldPause ? [
           ['停止', '新建直传、S3 写入与自动副本目标'],
           ['保留', '已有对象读取、签名、列举和上游删除'],
-          ['注意', '已签发的 R2 临时 URL 会持续到原过期时间，无法提前撤销']
+          ['注意', '已签发的 上游临时 URL 会持续到原过期时间，无法提前撤销']
         ] : [
           ['恢复', '新的上传请求可以再次选择该账号'],
           ['不迁移', '已有对象保持原位置，不会触发自动搬运'],

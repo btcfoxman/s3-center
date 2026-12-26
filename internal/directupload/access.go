@@ -84,6 +84,9 @@ func (m *Manager) PresignAccess(ctx context.Context, r *AccessRequest) (*AccessR
 	var lastErr error
 	for i := range locations {
 		location := &locations[i]
+		if !core.Scope(ctx).Allows(location.BackendName) {
+			continue
+		}
 		if location.Encrypted || location.CompressionAlgorithm != "" {
 			lastErr = ErrDirectAccessUnsupported
 			continue

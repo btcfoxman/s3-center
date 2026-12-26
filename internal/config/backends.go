@@ -29,7 +29,8 @@ const (
 
 // BackendConfig holds configuration for an S3-compatible storage backend.
 type BackendConfig struct {
-	Name            string `yaml:"name"`              // Identifier for metrics/tracing
+	Name            string `yaml:"name"` // Identifier for metrics/tracing
+	CustomDomain    string `yaml:"custom_domain"`
 	Provider        string `yaml:"provider"`          // Provider family, e.g. cloudflare_r2
 	AccountID       string `yaml:"account_id"`        // Provider account identifier (non-secret)
 	AccountLabel    string `yaml:"account_label"`     // Human-readable account label
@@ -98,6 +99,9 @@ func validateBackend(idx int, b *BackendConfig, seenNames map[string]bool) []err
 	b.WarningPercent = cmp.Or(b.WarningPercent, 80)
 
 	var errs []error
+	if e := normalizeCloud(b); e != nil {
+		errs = append(errs, prefixed(prefix, e))
+	}
 	if seenNames[b.Name] {
 		errs = append(errs, prefixedDetail(prefix, ErrDuplicateBackend, fmt.Sprintf("%q", b.Name)))
 	}

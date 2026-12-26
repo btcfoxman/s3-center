@@ -18,6 +18,7 @@ type DirectUploadConfig struct {
 	MaxObjectSize          int64               `yaml:"max_object_size"`
 	MaxMultipartObjectSize int64               `yaml:"max_multipart_object_size"`
 	ConsoleHost            string              `yaml:"console_host"`
+	Pools                  []StoragePool       `yaml:"pools"`
 	Tokens                 []DirectUploadToken `yaml:"tokens"`
 }
 
@@ -29,7 +30,15 @@ const (
 	MaxAccessPresignTTL = 7 * 24 * time.Hour
 )
 
+type StoragePool struct {
+	ID        string   `json:"id" yaml:"id"`
+	Name      string   `json:"name" yaml:"name"`
+	Providers []string `json:"providers" yaml:"providers"`
+	Backends  []string `json:"backends" yaml:"backends"`
+}
+
 type DirectUploadToken struct {
+	Pools    []string `yaml:"pools"`
 	Name     string   `yaml:"name"`
 	Token    string   `yaml:"token"`
 	Scopes   []string `yaml:"scopes"`

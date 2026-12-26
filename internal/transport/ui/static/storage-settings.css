@@ -79,3 +79,10 @@ dialog.storage-settings { box-sizing:border-box; width:min(1000px,calc(100% - 2r
   .storage-settings .ss-policy-form { border-left:0; border-top:1px solid var(--line); padding:1rem 0 0; }
   .ss-accounts .ss-record { align-items:flex-start; flex-direction:column; }
 }
+
+#pool-form{display:grid;gap:14px;margin-top:16px}#pool-form[hidden],#pool-actions[hidden]{display:none}
+#pool-users,#pool-preview,#ss-token-preview{margin:0;line-height:1.6;overflow-wrap:anywhere;font-size:13px}
+#pool-members label{overflow-wrap:anywhere;max-width:100%}
+
+#account-dialog [hidden]{display:none!important}
+#cloud-provider{width:100%;font:inherit}

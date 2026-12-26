@@ -409,7 +409,7 @@ func backendStructuralChanges(old, new []BackendConfig) []string {
 	for i := range old {
 		o, n := old[i], new[i]
 		if o.Name != n.Name || o.Provider != n.Provider || o.AccountID != n.AccountID ||
-			o.AccountLabel != n.AccountLabel || o.Endpoint != n.Endpoint || o.Region != n.Region ||
+			o.AccountLabel != n.AccountLabel || o.CustomDomain != n.CustomDomain || o.Endpoint != n.Endpoint || o.Region != n.Region ||
 			o.Bucket != n.Bucket || o.AccessKeyID != n.AccessKeyID ||
 			o.SecretAccessKey != n.SecretAccessKey || o.ForcePathStyle != n.ForcePathStyle ||
 			boolDefault(o.UnsignedPayload, true) != boolDefault(n.UnsignedPayload, true) ||

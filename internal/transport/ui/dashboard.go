@@ -55,6 +55,8 @@ type dashboardPage struct {
 }
 
 type cloudflareAccountUsage struct {
+	Provider           string
+	Metered            bool
 	Label              string
 	AccountID          string
 	AccountIDShort     string
@@ -106,6 +108,15 @@ func mergeCloudflareUsage(groups map[string]*cloudflareAccountUsage, view *backe
 	} else if account.Proxy != view.Proxy {
 		account.Proxy = "混合出口"
 	}
+	if account.Metered && len(account.Backends) > 0 {
+		if account.FreeTierBytes == 0 || view.FreeTierBytes == 0 {
+			account.FreeTierBytes = 0
+			account.AdmissibleBytes = 0
+		} else {
+			account.FreeTierBytes += view.FreeTierBytes
+			account.AdmissibleBytes += view.AdmissibleBytes
+		}
+	}
 	account.Managed = account.Managed || view.Managed
 	account.ProxyEditable = account.ProxyEditable && view.AccountID != ""
 	account.Paused = account.Paused || view.Paused
@@ -144,7 +155,7 @@ func newCloudflareAccountUsage(view *backendmanage.View, key string) *cloudflare
 		shortID = shortID[:6] + "…" + shortID[len(shortID)-6:]
 	}
 	return &cloudflareAccountUsage{
-		Label: label, AccountID: view.AccountID, AccountIDShort: shortID, QuotaGroup: key, Proxy: view.Proxy,
+		Provider: map[string]string{"cloudflare_r2": "CF / R2", "aliyun_oss": "阿里云 OSS", "tencent_cos": "腾讯云 COS"}[view.Provider], Metered: view.Provider == "aliyun_oss" || view.Provider == "tencent_cos", Label: label, AccountID: view.AccountID, AccountIDShort: shortID, QuotaGroup: key, Proxy: view.Proxy,
 		FreeTierBytes: view.FreeTierBytes, AdmissibleBytes: view.AdmissibleBytes,
 		WarningPercent: view.WarningPercent, Managed: view.Managed, ProxyEditable: view.AccountID != "",
 		Paused: view.Paused, PauseEditable: view.AccountID != "",

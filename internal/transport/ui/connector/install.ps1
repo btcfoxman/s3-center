@@ -28,7 +28,7 @@ foreach ($Root in @($env:PROGRAMFILES, ${env:PROGRAMFILES(X86)}, $env:LOCALAPPDA
 }
 $ChromePath = $ChromeCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 if (-not $ChromePath) {
-    throw 'Google Chrome is required. Connector 2.1 intentionally does not use Edge because Windows implicit sign-in can attach the local Microsoft account to a new Edge profile.'
+    throw 'Google Chrome is required. Connector 2.2 intentionally does not use Edge because Windows implicit sign-in can attach the local Microsoft account to a new Edge profile.'
 }
 
 New-Item -ItemType Directory -Force -Path $InstallRoot | Out-Null
@@ -45,7 +45,7 @@ foreach ($File in $RequiredFiles) {
     }
 }
 
-# Connector 2.1 uses a loopback control page because current stable Chrome no
+# Connector 2.2 uses a loopback control page because current stable Chrome no
 # longer accepts command-line installation of unpacked extensions. This folder
 # contains only obsolete Connector code; browser profiles live elsewhere.
 $ObsoleteExtensionRoot = Join-Path $InstallRoot 'extension'
@@ -73,7 +73,7 @@ $Launcher = Join-Path $InstallRoot 'launcher.cmd'
 Set-ItemProperty -Path "$ProtocolRoot\shell\open\command" -Name '(Default)' -Value ('"{0}" "%1"' -f $Launcher)
 
 Write-Host ''
-Write-Host 'S3 Center Connector 2.1 installed for the current Windows user.' -ForegroundColor Green
+Write-Host 'S3 Center Connector 2.2 installed for the current Windows user.' -ForegroundColor Green
 Write-Host 'Cloudflare login now uses a fresh unsigned native Chrome profile with sync, import, extensions, and password storage disabled.' -ForegroundColor Green
 Write-Host "Protocol: s3center://"
 Write-Host "Profiles: $(Join-Path $env:LOCALAPPDATA 'S3Center\Profiles')\<profile-id>\browser-chrome-v1"

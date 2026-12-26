@@ -17,6 +17,70 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
+func provider(t Target) string {
+	if p, ok := t.(interface{ ProviderName() string }); ok {
+		return p.ProviderName()
+	}
+	return ""
+}
+func (s *Service) ForProvider(key string) *Service { v := *s; v.provider = key; return &v }
+func (s *Service) key() string {
+	if s.provider != "" {
+		return policyKey + "." + s.provider
+	}
+	return policyKey
+}
+func (s *Service) Effective(ctx context.Context, t Target) (Policy, error) {
+	p, e := s.ForProvider("").Policy(ctx)
+	if e != nil || provider(t) == "" {
+		return p, e
+	}
+	local, e := s.ForProvider(provider(t)).Policy(ctx)
+	if e != nil {
+		return p, e
+	}
+	if len(local.Rules)+len(local.Retired) > 0 {
+		p.Rules = append(p.Rules, local.Rules...)
+		p.Retired = append(p.Retired, local.Retired...)
+		p.Revision += "." + local.Revision
+	}
+	return p, nil
+}
+
+// OSS has no rule IDs. Recover only exact matches of rules we actually wrote.
+func (s *Service) RestoreIDs(ctx context.Context, t Target, rules []types.CORSRule) error {
+	if provider(t) != "aliyun_oss" {
+		return nil
+	}
+	raw, ok, e := s.Store.GetRuntimeSetting(ctx, "bucket_cors.owned."+targetKey(t))
+	if e != nil || !ok {
+		return e
+	}
+	var prior []types.CORSRule
+	if e = json.Unmarshal([]byte(raw), &prior); e != nil {
+		return e
+	}
+	for _, r := range prior {
+		if r.ID == nil {
+			continue
+		}
+		for i, v := range rules {
+			if v.ID == nil && sameRule(r, v) {
+				rules[i].ID = r.ID
+				break
+			}
+		}
+	}
+	return nil
+}
+func (s *Service) RememberIDs(ctx context.Context, t Target, rules []types.CORSRule) error {
+	if provider(t) != "aliyun_oss" {
+		return nil
+	}
+	raw, _ := json.Marshal(rules)
+	return s.Store.SetRuntimeSetting(ctx, "bucket_cors.owned."+targetKey(t), string(raw))
+}
+
 const policyKey = "bucket_cors.shared_policy.v1"
 
 var ErrConflict = errors.New("共享规则已更改或正在同步，请重试")
@@ -47,8 +111,9 @@ type Store interface {
 	CompareAndSwapRuntimeSetting(context.Context, string, string, string) (bool, error)
 }
 type Service struct {
-	Store Store
-	Fleet Fleet
+	provider string
+	Store    Store
+	Fleet    Fleet
 }
 type Policy struct {
 	Rules    []types.CORSRule `json:"rules"`
@@ -57,7 +122,7 @@ type Policy struct {
 }
 
 func (s *Service) load(ctx context.Context) (Policy, string, error) {
-	raw, _, err := s.Store.GetRuntimeSetting(ctx, policyKey)
+	raw, _, err := s.Store.GetRuntimeSetting(ctx, s.key())
 	p := Policy{Rules: []types.CORSRule{}}
 	if err == nil && raw != "" {
 		err = json.Unmarshal([]byte(raw), &p)
@@ -120,7 +185,7 @@ func (s *Service) changeLocked(ctx context.Context, action string, index *int, r
 	if err != nil {
 		return err
 	}
-	ok, err := s.Store.CompareAndSwapRuntimeSetting(ctx, policyKey, raw, string(encoded))
+	ok, err := s.Store.CompareAndSwapRuntimeSetting(ctx, s.key(), raw, string(encoded))
 	if err == nil && !ok {
 		return ErrConflict
 	}
@@ -219,7 +284,14 @@ func (s *Service) Targets(ctx context.Context, p Policy) []Status {
 		if !ok {
 			continue
 		}
-		st := s.status(ctx, t, p)
+		if s.provider != "" && provider(t) != s.provider {
+			continue
+		}
+		effective, e := s.Effective(ctx, t)
+		if e != nil {
+			continue
+		}
+		st := s.status(ctx, t, effective)
 		st.Name, st.Bucket = name, t.CORSBucket()
 		list = append(list, st)
 	}
@@ -229,12 +301,10 @@ func (s *Service) Targets(ctx context.Context, p Policy) []Status {
 // Eligible applies only to new direct-upload placement. Existing reads and
 // idempotent upload sessions continue using their original backend.
 func (s *Service) Eligible(ctx context.Context, candidates []string) ([]string, error) {
-	p, err := s.Policy(ctx)
+
+	base, err := s.ForProvider("").Policy(ctx)
 	if err != nil {
 		return nil, err
-	}
-	if len(p.Rules) == 0 {
-		return candidates, nil
 	}
 	eligible := make([]string, 0, len(candidates))
 	for _, name := range candidates {
@@ -244,6 +314,17 @@ func (s *Service) Eligible(ctx context.Context, candidates []string) ([]string, 
 		}
 		t, ok := TargetOf(be)
 		if !ok {
+			if len(base.Rules) == 0 {
+				eligible = append(eligible, name)
+			}
+			continue
+		}
+		p, e := s.Effective(ctx, t)
+		if e != nil {
+			return nil, e
+		}
+		if len(p.Rules) == 0 {
+			eligible = append(eligible, name)
 			continue
 		}
 		state := s.status(ctx, t, p).State
@@ -273,7 +354,7 @@ func (s *Service) Sync(ctx context.Context, t Target, token string, force bool) 
 	return s.locked(ctx, func(ctx context.Context) error { return s.syncLocked(ctx, t, token, force) })
 }
 func (s *Service) syncLocked(ctx context.Context, t Target, token string, force bool) error {
-	p, err := s.Policy(ctx)
+	p, err := s.Effective(ctx, t)
 	if err != nil {
 		return err
 	}
@@ -292,6 +373,9 @@ func (s *Service) syncLocked(ctx context.Context, t Target, token string, force 
 		if readErr != nil {
 			return readErr
 		}
+		if e := s.RestoreIDs(ctx, t, actual); e != nil {
+			return e
+		}
 		merged := Merge(actual, p)
 		if !equalRules(actual, merged) {
 			if len(merged) > 100 {
@@ -300,7 +384,13 @@ func (s *Service) syncLocked(ctx context.Context, t Target, token string, force 
 			if writeErr := t.WriteCORS(ctx, token, merged); writeErr != nil {
 				return writeErr
 			}
+			if e := s.RememberIDs(ctx, t, merged); e != nil {
+				return e
+			}
 			actual, readErr = t.ReadCORS(ctx, token)
+			if e := s.RestoreIDs(ctx, t, actual); e != nil {
+				return e
+			}
 			if readErr != nil {
 				return readErr
 			}
@@ -347,10 +437,7 @@ func (s *Service) syncLocked(ctx context.Context, t Target, token string, force 
 	return err
 }
 func (s *Service) SyncFleet(ctx context.Context, force bool) {
-	p, err := s.Policy(ctx)
-	if err != nil || len(p.Rules)+len(p.Retired) == 0 {
-		return
-	}
+
 	for _, name := range s.Fleet.BackendOrder() {
 		if ctx.Err() != nil {
 			return
@@ -359,7 +446,7 @@ func (s *Service) SyncFleet(ctx context.Context, force bool) {
 		if err != nil {
 			continue
 		}
-		if t, ok := TargetOf(be); ok {
+		if t, ok := TargetOf(be); ok && (s.provider == "" || provider(t) == s.provider) {
 			attempt, cancel := context.WithTimeout(ctx, 30*time.Second)
 			_ = s.Sync(attempt, t, "", force)
 			cancel()

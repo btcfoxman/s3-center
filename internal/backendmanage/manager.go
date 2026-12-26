@@ -64,6 +64,10 @@ type AccountConnection struct {
 
 // CreateRequest is accepted from the authenticated admin UI.
 type CreateRequest struct {
+	Provider        string `json:"provider"`
+	Region          string `json:"region"`
+	CustomDomain    string `json:"custom_domain"`
+	QuotaBytes      int64  `json:"quota_bytes"`
 	CORSToken       string `json:"cors_token,omitempty"` // Transient R2 management authorization for onboarding.
 	Name            string `json:"name"`
 	AccountLabel    string `json:"account_label"`
@@ -96,6 +100,8 @@ type SetAccountPausedRequest struct {
 // View is safe to return to browsers. Credentials and proxy userinfo are never
 // included.
 type View struct {
+	Region          string `json:"region"`
+	CustomDomain    string `json:"custom_domain"`
 	Name            string `json:"name"`
 	Provider        string `json:"provider"`
 	AccountLabel    string `json:"account_label"`
@@ -171,7 +177,7 @@ func New(deps ManagerDeps) (*Manager, error) {
 	backendFactory := deps.BackendFactory
 	if backendFactory == nil {
 		backendFactory = func(ctx context.Context, cfg *config.BackendConfig) (BucketBackend, error) {
-			return backend.NewS3Backend(ctx, cfg)
+			return backend.NewStorage(ctx, cfg)
 		}
 	}
 	m := &Manager{
@@ -228,7 +234,7 @@ func viewOf(definition *Definition) View {
 			proxy = parsed.Scheme + "://" + parsed.Host
 		}
 	}
-	view := View{
+	view := View{Region: b.Region, CustomDomain: b.CustomDomain,
 		Name: b.Name, Provider: b.Provider, AccountLabel: b.AccountLabel, AccountID: b.AccountID,
 		Bucket: b.Bucket, QuotaGroup: b.QuotaGroup, FreeTierBytes: b.RawLimitBytes,
 		AdmissibleBytes: b.QuotaBytes, WarningPercent: b.WarningPercent,
@@ -311,6 +317,12 @@ func (m *Manager) create(ctx context.Context, request *CreateRequest, connection
 		m.mu.RUnlock()
 		return View{}, fmt.Errorf("backend %q already exists", name)
 	}
+	for _, d := range m.definitions {
+		if d.Backend.Endpoint == definition.Backend.Endpoint && d.Backend.Bucket == definition.Backend.Bucket {
+			m.mu.RUnlock()
+			return View{}, errors.New("bucket already exists")
+		}
+	}
 	definition.Paused = m.accountWritePausedLocked(definition.Backend.AccountID)
 	m.mu.RUnlock()
 
@@ -377,7 +389,7 @@ func (m *Manager) accountWritePausedLocked(accountID string) bool {
 // expose ProxyURL.
 func (m *Manager) ConnectionForAccount(accountID string) (AccountConnection, error) {
 	accountID = strings.ToLower(strings.TrimSpace(accountID))
-	if !accountIDPattern.MatchString(accountID) {
+	if !managedAccountID.MatchString(accountID) {
 		return AccountConnection{}, errors.New("cloudflare account ID must be 32 hexadecimal characters")
 	}
 	m.mu.RLock()
@@ -418,7 +430,7 @@ func preferAccountConnection(candidate, current *Definition) bool {
 }
 
 func isCloudflareConnectorAuth(mode string) bool {
-	return mode == "cloudflare_connector" || mode == "cloudflare_oauth"
+	return mode == "cloud_connector" || mode == "cloudflare_connector" || mode == "cloudflare_oauth"
 }
 
 // UpdateAccountProxy validates a candidate egress against every bucket in the
@@ -431,7 +443,7 @@ func (m *Manager) UpdateAccountProxy(ctx context.Context, request *UpdateProxyRe
 	}
 	request.AccountID = strings.ToLower(strings.TrimSpace(request.AccountID))
 	request.ProxyURL = normalizeProxyURL(request.ProxyURL)
-	if !accountIDPattern.MatchString(request.AccountID) {
+	if !managedAccountID.MatchString(request.AccountID) {
 		return nil, errors.New("cloudflare account ID must be 32 hexadecimal characters")
 	}
 
@@ -473,7 +485,7 @@ func (m *Manager) SetAccountPaused(ctx context.Context, request *SetAccountPause
 		return nil, errors.New("account state is required")
 	}
 	request.AccountID = strings.ToLower(strings.TrimSpace(request.AccountID))
-	if !accountIDPattern.MatchString(request.AccountID) {
+	if !managedAccountID.MatchString(request.AccountID) {
 		return nil, errors.New("cloudflare account ID must be 32 hexadecimal characters")
 	}
 
@@ -616,6 +628,9 @@ func (m *Manager) prepareProxyReplacements(ctx context.Context, targets []Defini
 			connection := *updated.Connection
 			if profileID != "" {
 				connection.ProfileID = profileID
+				if updated.Backend.Provider == config.OSS || updated.Backend.Provider == config.COS {
+					connection.ProfileID = updated.Backend.AccountID[:3] + profileID[2:]
+				}
 			}
 			updated.Connection = &connection
 		}
@@ -764,6 +779,16 @@ func buildDefinition(request *CreateRequest, maxObjectSize int64, defaultWarning
 	if len(request.AccountLabel) > 80 {
 		return nil, errors.New("account label must not exceed 80 characters")
 	}
+	if request.Provider == config.OSS || request.Provider == config.COS {
+		b := config.BackendConfig{Name: request.Name, Provider: request.Provider, AccountLabel: request.AccountLabel, AccountID: request.AccountID, Region: request.Region, Bucket: request.Bucket, CustomDomain: request.CustomDomain, AccessKeyID: request.AccessKeyID, SecretAccessKey: request.SecretAccessKey, ProxyURL: request.ProxyURL, MaxObjectSize: maxObjectSize, QuotaBytes: request.QuotaBytes, RawLimitBytes: request.QuotaBytes, WarningPercent: request.WarningPercent}
+		if err := config.NormalizeAndValidateBackend(&b); err != nil {
+			return nil, err
+		}
+		return &Definition{Version: definitionVersion, Backend: b, Managed: true}, nil
+	}
+	if request.Provider != "" && request.Provider != "cloudflare_r2" {
+		return nil, errors.New("unsupported cloud provider")
+	}
 	if !accountIDPattern.MatchString(request.AccountID) {
 		return nil, errors.New("cloudflare account ID must be 32 hexadecimal characters")
 	}
@@ -831,3 +856,5 @@ func Load(ctx context.Context, store core.ManagedBackendStore, masterKey string)
 	}
 	return definitions, nil
 }
+
+var managedAccountID = regexp.MustCompile("^(?:[a-f0-9]{32}|(?:oss|cos)-[0-9]{4,22})$")

@@ -82,6 +82,8 @@ func NewWithFleet(cfg *config.DirectUploadConfig, store core.MetadataStore, flee
 	}
 	settings, _ := store.(core.RuntimeSettingsStore)
 	manager := &Manager{Tokens: NewTokenRegistry(cfg.Tokens, settings), cfg: *cfg, store: direct, metadata: store, settings: settings, fleet: fleet, buckets: allowed, log: slog.Default().With("component", "direct_upload")}
+	manager.Tokens.fleet = fleet
+	manager.Tokens.seeds = cfg.Pools
 	if s, ok := store.(bucketcors.Store); ok {
 		manager.sharedCORS = &bucketcors.Service{Store: s, Fleet: fleet}
 	}
@@ -156,9 +158,22 @@ func (m *Manager) reserve(ctx context.Context, r *CreateRequest, maxSize int64) 
 	}
 	logical := r.Bucket + "/" + r.Key
 	physical := physicalObjectKey(id, r.Key)
+	scope := core.Scope(ctx)
+	if scope != nil {
+		r.IdempotencyKey = "pool2:" + scope.Owner + ":" + tokenDigest(r.IdempotencyKey)
+		locs, e := m.metadata.GetAllObjectLocations(ctx, logical)
+		if e != nil && !errors.Is(e, core.ErrObjectNotFound) {
+			return nil, false, e
+		}
+		for _, loc := range locs {
+			if !scope.Allows(loc.BackendName) {
+				return nil, false, core.ErrOutsidePool
+			}
+		}
+	}
 	candidates := make([]string, 0, len(m.fleet.BackendOrder()))
 	for _, name := range m.fleet.BackendOrder() {
-		if m.fleet.IsBackendWritePaused(name) {
+		if !scope.Allows(name) || m.fleet.IsBackendWritePaused(name) {
 			continue
 		}
 		if limit := m.fleet.MaxObjectSize(name); limit == 0 || r.Size <= limit {
@@ -182,6 +197,12 @@ func (m *Manager) reserve(ctx context.Context, r *CreateRequest, maxSize int64) 
 		return nil, false, err
 	}
 	created := session.ID == id
+	if !SessionAllowed(scope, session) {
+		return nil, false, core.ErrOutsidePool
+	}
+	if session.LogicalKey != logical || session.DeclaredBytes != r.Size || session.ContentType != r.ContentType {
+		return nil, false, core.ErrUploadSessionConflict
+	}
 	if session.Status != core.UploadReserved && session.Status != core.UploadURLIssued {
 		return nil, created, core.ErrUploadSessionConflict
 	}
@@ -212,11 +233,18 @@ func physicalObjectKey(id, logicalKey string) string {
 }
 
 func (m *Manager) Get(ctx context.Context, id string) (*core.UploadSession, error) {
-	return m.store.GetUploadSession(ctx, id)
+	u, e := m.store.GetUploadSession(ctx, id)
+	if e != nil {
+		return nil, e
+	}
+	if !SessionAllowed(core.Scope(ctx), u) {
+		return nil, core.ErrUploadSessionNotFound
+	}
+	return u, nil
 }
 
 func (m *Manager) Complete(ctx context.Context, id string) (*core.UploadSession, error) {
-	u, err := m.store.GetUploadSession(ctx, id)
+	u, err := m.Get(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -262,7 +290,7 @@ func (m *Manager) completeVerified(ctx context.Context, u *core.UploadSession) (
 }
 
 func (m *Manager) Abort(ctx context.Context, id string) error {
-	u, err := m.store.GetUploadSession(ctx, id)
+	u, err := m.Get(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -309,15 +337,33 @@ func (m *Manager) Reap(ctx context.Context) error {
 	}
 	for i := range sessions {
 		u := &sessions[i]
+		scoped, permitted, eScope := m.Tokens.recoveryScope(ctx, u)
+		if eScope != nil {
+			continue
+		}
 		be, lookupErr := m.fleet.GetBackend(u.BackendName)
 		if lookupErr != nil {
+			continue
+		}
+		if !permitted {
+			if u.UpstreamUploadID != "" {
+				direct, ok := be.(backend.DirectMultipartBackend)
+				if !ok {
+					continue
+				}
+				if e := direct.AbortMultipartObject(ctx, u.PhysicalKey, u.UpstreamUploadID); e != nil && !backend.IsNotFound(e) {
+					continue
+				}
+			}
+			m.deleteOrEnqueue(ctx, u.BackendName, u.PhysicalKey, "direct_upload_revoked", u.DeclaredBytes)
+			_ = m.store.AbortUpload(ctx, u.ID, "upload authorization expired", true)
 			continue
 		}
 		if u.UpstreamUploadID != "" {
 			head, headErr := be.HeadObject(ctx, u.PhysicalKey)
 			if headErr == nil && head.Size == u.DeclaredBytes && head.Metadata["upload-id"] == u.ID {
-				if _, e := m.completeVerified(ctx, u); e != nil {
-					m.log.WarnContext(ctx, "expired multipart auto-commit failed", "id", u.ID, "error", e)
+				if _, e := m.completeVerified(scoped, u); e != nil {
+					m.handleRecoveryError(ctx, u, e)
 				}
 				continue
 			}
@@ -333,8 +379,8 @@ func (m *Manager) Reap(ctx context.Context) error {
 		head, e := be.HeadObject(ctx, u.PhysicalKey)
 		switch {
 		case e == nil && head.Size == u.DeclaredBytes:
-			if _, e = m.completeVerified(ctx, u); e != nil {
-				m.log.WarnContext(ctx, "expired upload auto-commit failed", "id", u.ID, "error", e)
+			if _, e = m.completeVerified(scoped, u); e != nil {
+				m.handleRecoveryError(ctx, u, e)
 			}
 		case e != nil && backend.IsNotFound(e):
 			_ = m.store.AbortUpload(ctx, u.ID, "expired before upload completed", true)
@@ -346,6 +392,15 @@ func (m *Manager) Reap(ctx context.Context) error {
 	return nil
 }
 
+func (m *Manager) handleRecoveryError(ctx context.Context, u *core.UploadSession, e error) {
+	if errors.Is(e, core.ErrOutsidePool) {
+		if m.store.AbortUpload(ctx, u.ID, "pool no longer permits overwrite", true) == nil {
+			m.deleteOrEnqueue(ctx, u.BackendName, u.PhysicalKey, "direct_overwrite_forbidden", u.DeclaredBytes)
+		}
+		return
+	}
+	m.log.WarnContext(ctx, "expired upload auto-commit failed", "id", u.ID, "error", e)
+}
 func (m *Manager) Run(ctx context.Context) error {
 	ticker := time.NewTicker(m.cfg.ReaperInterval)
 	defer ticker.Stop()

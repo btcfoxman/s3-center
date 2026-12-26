@@ -69,6 +69,27 @@ func (s *Store) ListObjects(ctx context.Context, prefix, startAfter string, maxK
 	// --- Escape LIKE wildcards in prefix ---
 	escapedPrefix := likeEscaper.Replace(prefix)
 
+	if sc := core.Scope(ctx); sc != nil {
+		rows, e := s.pool.Query(ctx, `SELECT DISTINCT ON(object_key COLLATE "C") object_key,backend_name,size_bytes,created_at
+ FROM object_locations WHERE object_key LIKE $1::text || '%' AND object_key COLLATE "C" > $2
+ AND backend_name=ANY($3::text[]) ORDER BY object_key COLLATE "C",created_at,backend_name LIMIT $4`, escapedPrefix, startAfter, sc.Backends, maxKeys+1)
+		if e != nil {
+			return nil, e
+		}
+		defer rows.Close()
+		var entries []core.ObjectLocation
+		for rows.Next() {
+			var v core.ObjectLocation
+			if e = rows.Scan(&v.ObjectKey, &v.BackendName, &v.SizeBytes, &v.CreatedAt); e != nil {
+				return nil, e
+			}
+			entries = append(entries, v)
+		}
+		if e = rows.Err(); e != nil {
+			return nil, e
+		}
+		return core.BuildListPage(entries, maxKeys), nil
+	}
 	// Fetch one extra to detect truncation
 	rows, err := s.queries.ListObjectsByPrefix(ctx, db.ListObjectsByPrefixParams{
 		Prefix:     escapedPrefix,

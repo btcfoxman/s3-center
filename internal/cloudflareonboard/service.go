@@ -36,7 +36,7 @@ const (
 )
 
 var (
-	profileIDPattern           = regexp.MustCompile(`^cf-[a-f0-9]{16}$`)
+	profileIDPattern           = regexp.MustCompile(`^(?:cf|oss|cos)-[a-f0-9]{16}$`)
 	cloudflareAccountIDPattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
 )
 
@@ -79,6 +79,7 @@ type Service struct {
 }
 
 type session struct {
+	Provider          string
 	ID                string
 	Ticket            string
 	ReportToken       string
@@ -105,6 +106,7 @@ type session struct {
 // AccountID is set. Existing account proxy credentials never round-trip through
 // the browser-facing API.
 type StartRequest struct {
+	Provider      string `json:"provider"`
 	AccountID     string `json:"account_id"`
 	IdentityLabel string `json:"identity_label"`
 	ProxyURL      string `json:"proxy_url"`
@@ -177,6 +179,8 @@ type SessionView struct {
 
 // CompleteRequest chooses one discovered bucket and provisions it.
 type CompleteRequest struct {
+	CustomDomain   string `json:"custom_domain"`
+	QuotaBytes     int64  `json:"quota_bytes"`
 	SessionID      string `json:"session_id"`
 	AccountID      string `json:"account_id"`
 	Bucket         string `json:"bucket"`
@@ -250,7 +254,21 @@ func (s *Service) Start(_ context.Context, request StartRequest) (StartResult, e
 	if err != nil {
 		return StartResult{}, err
 	}
-	profileID, err := randomID("cf-", 8)
+	prefix := "cf-"
+	switch request.Provider {
+	case "", "cloudflare_r2":
+		request.Provider = "cloudflare_r2"
+	case "aliyun_oss":
+		prefix = "oss-"
+	case "tencent_cos":
+		prefix = "cos-"
+	default:
+		return StartResult{}, errors.New("unsupported provider")
+	}
+	if request.AccountID != "" && ((prefix != "cf-" && !strings.HasPrefix(request.AccountID, prefix)) || (prefix == "cf-" && strings.Contains(request.AccountID, "-"))) {
+		return StartResult{}, errors.New("provider and account mismatch")
+	}
+	profileID, err := randomID(prefix, 8)
 	if err != nil {
 		return StartResult{}, err
 	}
@@ -277,7 +295,7 @@ func (s *Service) Start(_ context.Context, request StartRequest) (StartResult, e
 	if err := validateProxyURL(request.ProxyURL); err != nil {
 		return StartResult{}, err
 	}
-	if !profileIDPattern.MatchString(profileID) {
+	if !profileIDPattern.MatchString(profileID) || !strings.HasPrefix(profileID, prefix) {
 		return StartResult{}, errors.New("invalid browser profile identifier")
 	}
 
@@ -297,7 +315,13 @@ func (s *Service) Start(_ context.Context, request StartRequest) (StartResult, e
 	if err != nil {
 		return StartResult{}, err
 	}
-	item := &session{
+	if prefix == "oss-" {
+		authorizationURL = "https://ram.console.aliyun.com/users"
+	}
+	if prefix == "cos-" {
+		authorizationURL = "https://console.cloud.tencent.com/cam/user"
+	}
+	item := &session{Provider: request.Provider,
 		ID: id, Ticket: ticket, ReportToken: reportToken,
 		IdentityID: identityID, ProfileID: profileID, IdentityLabel: request.IdentityLabel,
 		ProxyURL: request.ProxyURL, ExpectedAccountID: expectedAccountID,
@@ -404,6 +428,9 @@ func (s *Service) ReportConnector(ctx context.Context, report *ConnectorReport) 
 	if report.Status != "bootstrap_token" {
 		s.mu.Unlock()
 		return errors.New("unsupported connector status")
+	}
+	if item.Provider == "aliyun_oss" || item.Provider == "tencent_cos" {
+		return s.discoverCloudLocked(ctx, item, report.BootstrapToken)
 	}
 	bootstrapToken, err := validateBootstrapToken(report.BootstrapToken)
 	if err != nil {
@@ -523,6 +550,9 @@ func (s *Service) Complete(ctx context.Context, request CompleteRequest) (backen
 	backendName := strings.TrimSpace(request.BackendName)
 	if backendName == "" {
 		backendName = s.uniqueBackendName(account.ID, bucket.Name)
+	}
+	if item.Provider == "aliyun_oss" || item.Provider == "tencent_cos" {
+		return s.provisionCloud(ctx, item, request, account, bucket, backendName)
 	}
 	client := s.httpClient(proxyURL)
 	selected, err := s.backends.SyncAuthorizedAccount(ctx, account.ID, bucket.Name, bucket.Jurisdiction, accessToken)
@@ -669,6 +699,9 @@ func selectedBucket(accounts []Account, accountID, bucketName string) (Account, 
 
 func (s *Service) uniqueBackendName(accountID, bucket string) string {
 	base := "r2-" + accountID[:min(6, len(accountID))] + "-" + strings.ToLower(bucket)
+	if strings.HasPrefix(accountID, "oss-") || strings.HasPrefix(accountID, "cos-") {
+		base = accountID + "-" + bucket
+	}
 	base = sanitizeBackendName(base)
 	if len(base) > 63 {
 		base = strings.TrimRight(base[:63], "-._")

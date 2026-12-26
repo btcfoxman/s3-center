@@ -152,7 +152,7 @@ func initializeBackendFleet(cfg *config.Config, definitions []backendmanage.Defi
 		if _, exists := backends[bcfg.Name]; exists {
 			return nil, fmt.Errorf("duplicate backend name %q across static and managed definitions", bcfg.Name)
 		}
-		s3be, err := backend.NewS3Backend(context.Background(), bcfg)
+		s3be, err := backend.NewStorage(context.Background(), bcfg)
 		if err != nil {
 			return nil, err
 		}
