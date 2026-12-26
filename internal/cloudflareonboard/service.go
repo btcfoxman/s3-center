@@ -287,7 +287,14 @@ func (s *Service) Start(_ context.Context, request StartRequest) (StartResult, e
 		}
 	}
 	if request.IdentityLabel == "" {
-		request.IdentityLabel = "Cloudflare R2 identity"
+		switch prefix {
+		case "oss-":
+			request.IdentityLabel = "阿里云 OSS"
+		case "cos-":
+			request.IdentityLabel = "腾讯云 COS"
+		default:
+			request.IdentityLabel = "Cloudflare R2 identity"
+		}
 	}
 	if len(request.IdentityLabel) > 80 {
 		return StartResult{}, errors.New("identity label must not exceed 80 characters")
@@ -510,7 +517,7 @@ func (s *Service) Status(id string) (SessionView, error) {
 	return viewOfSession(item), nil
 }
 
-// Complete mints one bucket-scoped account token and hot-adds the R2 backend.
+// Complete provisions credentials for the selected bucket and activates its backend.
 //
 //nolint:gocognit // Provision, compensate, and revoke transitions stay together as one auditable transaction.
 func (s *Service) Complete(ctx context.Context, request CompleteRequest) (backendmanage.View, error) {

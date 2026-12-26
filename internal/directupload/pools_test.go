@@ -67,6 +67,10 @@ func TestPoolBoundaries(t *testing.T) {
 	if _, e = s.CommitUpload(a, x.Session.ID, 1, "etag"); e != nil {
 		t.Fatal(e)
 	}
+	page, err := m.ListIndex(a, "assets", "A.", "", 1)
+	if err != nil || len(page.Objects) != 0 || page.IsTruncated {
+		t.Fatal("prefix permissions must be case-sensitive", page, err)
+	}
 	if _, e = s.CommitUpload(b, y.Session.ID, 1, "etag"); !errors.Is(e, core.ErrOutsidePool) {
 		t.Fatal("concurrent overwrite", e)
 	}

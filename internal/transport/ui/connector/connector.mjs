@@ -130,7 +130,7 @@ function assertProfileBinding(profileRoot, value) {
   if (fs.existsSync(metadataPath)) {
     const current = JSON.parse(fs.readFileSync(metadataPath, 'utf8'));
     if (current.identity_id !== expected.identity_id || current.profile_id !== expected.profile_id || current.proxy_endpoint !== expected.proxy_endpoint) {
-      throw new Error('This browser profile is bound to another Cloudflare identity or proxy. Reauthorize from S3 Center to create a fresh profile.');
+      throw new Error('This browser profile is bound to another cloud identity or proxy. Reauthorize from S3 Center to create a fresh profile.');
     }
     return;
   }
@@ -150,7 +150,7 @@ function acquireProfileLock(profileRoot) {
       fs.unlinkSync(target);
       return acquireProfileLock(profileRoot);
     }
-    throw new Error('This Cloudflare profile is already open. Close its browser window and try again.');
+    throw new Error('This cloud profile is already open. Close its browser window and try again.');
   }
 }
 
