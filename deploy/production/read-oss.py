@@ -73,7 +73,7 @@ def main():
             previous = live["rules"][0]
             data = dict(backend=b["name"], action="create", revision=live["revision"], rule=upload)
             status,_,_ = request("POST","/ui/api/bucket-cors",json.dumps(data),auth)
-            require(status == 200, "OSS rule update HTTP %d" % status)
+            require(status in (200,204), "OSS rule update HTTP %d" % status)
             live = api("bucket-cors",b["name"])
             require(previous in live["rules"],"Original rule missing")
         require(live["source"]=="live" and any(same(r) for r in live["rules"]), "PUT rule missing after write")
