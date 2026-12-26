@@ -63,6 +63,7 @@ var uiAPIRoutes = []uiAPIRoute{
 	{"/api/lifecycle-policies", func(h *Handler) http.HandlerFunc { return h.handleAPILifecyclePolicies }, quotaTrackingNone, ""},
 	{"/api/presign-settings", func(h *Handler) http.HandlerFunc { return h.handleAPIPresignSettings }, quotaTrackingNone, ""},
 	{"/api/bucket-pools", func(h *Handler) http.HandlerFunc { return h.handlePools }, quotaTrackingNone, ""},
+	{"/api/token-secret", func(h *Handler) http.HandlerFunc { return h.handleTokenSecret }, quotaTrackingNone, ""},
 	{"/api/token-settings", func(h *Handler) http.HandlerFunc { return h.handleTokenSettings }, quotaTrackingNone, ""},
 	{"/api/oss-native-endpoint", func(h *Handler) http.HandlerFunc { return h.handleNativeOSS }, quotaTrackingTracked,
 		"Explicit endpoint verification issues one temporary PUT, HEAD, ranged GET and DELETE outside placement accounting"},

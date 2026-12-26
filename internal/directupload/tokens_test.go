@@ -66,3 +66,92 @@ func TestTokenPolicyRotationRevocationAndStaleEdits(t *testing.T) {
 		t.Fatal("invalid registry did not fail closed")
 	}
 }
+
+func TestTokenCopyLifecycle(t *testing.T) {
+	_, store, _ := newManagerFixture(t)
+	ctx := t.Context()
+	known := "abcd" + strings.Repeat("a", 32) + "wxyz"
+	next := strings.Repeat("b", 40)
+	cfg := []config.DirectUploadToken{{Name: "configured", Token: known, Scopes: []string{"objects:list"}}}
+	registry := func(master string) *TokenRegistry {
+		r := NewTokenRegistry(cfg, store)
+		if master != "" {
+			if err := r.EnableSecretStorage(strings.Repeat(master, 32)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return r
+	}
+	r := registry("k")
+	settings := func() TokenSettings {
+		t.Helper()
+		s, err := r.Settings(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	check := func(name, want string) {
+		t.Helper()
+		got, err := r.CopySecret(ctx, name, settings().Revision)
+		if got != want || (want == "" && !errors.Is(err, ErrTokenPolicy)) || (want != "" && err != nil) {
+			t.Fatal("unexpected copy result", name, err)
+		}
+		raw, _, err := store.GetRuntimeSetting(ctx, tokenSettingKey)
+		if err != nil || strings.Contains(raw, known) || strings.Contains(raw, next) {
+			t.Fatal("raw credential persisted")
+		}
+	}
+	change := func(action, original, name, secret string) error {
+		p := TokenPolicy{Name: name, Scopes: []string{"objects:list"}, Pools: []string{"oss-only"}}
+		return r.Change(ctx, &TokenChange{Action: action, OriginalName: original, Policy: p, Revision: settings().Revision, Secret: secret}, nil)
+	}
+	must := func(e error) {
+		t.Helper()
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	if settings().Hints["configured"] != "abcd••••••••wxyz" {
+		t.Fatal("missing masked hint")
+	}
+	stale := settings().Revision
+	must(change("update", "configured", "configured", ""))
+	check("configured", known)
+	must(change("update", "configured", "renamed", ""))
+	r = registry("k")
+	check("configured", "")
+	check("renamed", known)
+	must(change("update", "renamed", "renamed", next))
+	if _, err := r.CopySecret(ctx, "renamed", stale); !errors.Is(err, ErrTokenConflict) {
+		t.Fatal("accepted stale list")
+	}
+	must(change("update", "renamed", "renamed", ""))
+	check("renamed", next)
+	r = registry("z")
+	check("renamed", "")
+	if token, err := r.Authenticate(ctx, next, "objects:list"); err != nil || token == nil {
+		t.Fatal("auth depends on copy key")
+	}
+	r = registry("k")
+	must(change("delete", "renamed", "", ""))
+	check("renamed", "")
+	must(change("create", "", "new", known))
+	check("new", known)
+	r = registry("")
+	must(change("create", "", "legacy", next))
+	r = registry("k")
+	check("legacy", "")
+	if err := change("restore", "legacy", "", known); !errors.Is(err, ErrTokenPolicy) {
+		t.Fatal("mismatch allowed")
+	}
+	before, err := r.Authenticate(ctx, next, "objects:list")
+	must(err)
+	must(change("restore", "legacy", "", next))
+	after, err := r.Authenticate(ctx, next, "objects:list")
+	must(err)
+	if before == nil || after == nil || before.owner != after.owner {
+		t.Fatal("changed identity")
+	}
+	check("legacy", next)
+}
