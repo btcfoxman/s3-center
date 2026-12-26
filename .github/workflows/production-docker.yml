@@ -13,6 +13,10 @@ on:
         description: Upgrade the existing installation and preserve its live configuration
         type: boolean
         default: false
+      seed_cors:
+        description: Initialize missing CORS settings from deployment secrets during an image upgrade
+        type: boolean
+        default: false
       provision_print3d_token:
         description: Apply Print3D storage scope without changing the deployed image
         type: boolean
@@ -179,7 +183,7 @@ jobs:
               "bash -s -- '$DEPLOY_PATH' '$DEPLOY_SERVICE' '$IMAGE_TAG' '$ARCHIVE_SHA' '$CONFIG_DIGEST' '$MANIFEST_DIGEST'"
 
       - name: Initialize the read-only CORS snapshot if supplied
-        if: inputs.upgrade_image_only
+        if: inputs.upgrade_image_only && inputs.seed_cors
         env:
           SNAPSHOT: ${{ secrets.S3_CENTER_CORS_SEED }}
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -202,7 +206,7 @@ jobs:
       - name: Verify deployed settings through the authenticated dashboard
         if: inputs.upgrade_image_only
         env:
-          SHARED_RULE: ${{ secrets.S3_CENTER_SHARED_CORS_SEED }}
+          SHARED_RULE: ${{ inputs.seed_cors && secrets.S3_CENTER_SHARED_CORS_SEED || '' }}
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
