@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/afreidah/s3-orchestrator/internal/backend"
-	"github.com/afreidah/s3-orchestrator/internal/bucketcors"
 	"github.com/afreidah/s3-orchestrator/internal/config"
 	"github.com/afreidah/s3-orchestrator/internal/directupload"
 	"github.com/afreidah/s3-orchestrator/internal/store/core"
@@ -472,8 +471,6 @@ func writeManagerError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, core.ErrOutsidePool):
 		status, code = 403, "resource_forbidden"
-	case errors.Is(err, bucketcors.ErrNotReady):
-		status, code = http.StatusServiceUnavailable, "bucket_cors_pending"
 	case errors.Is(err, core.ErrNoSpaceAvailable):
 		status, code = http.StatusInsufficientStorage, "insufficient_capacity"
 	case errors.Is(err, core.ErrUploadSessionNotFound):

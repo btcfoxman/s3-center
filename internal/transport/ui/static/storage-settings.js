@@ -163,6 +163,9 @@
         targets.append(item);
       }
       targets.hidden = false;
+      if (cors.targets.some(t => !['verified','browser_verified'].includes(t.state))) {
+        el('ss-cors-source').textContent += ' 部分桶尚未完成核验，仍可申请上传地址。请在浏览器直传前确认来源和请求头已放行。';
+      }
     }
     cors.rules.forEach((rule,index) => {
       const detail = [(rule.AllowedMethods || []).join(' / '), (rule.ExposeHeaders || []).join(', ')].filter(Boolean).join(' · ');

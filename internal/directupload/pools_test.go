@@ -27,7 +27,6 @@ func TestPoolBoundaries(t *testing.T) {
 	}
 	fleet := staticFleet{order: []string{"r2-one", "oss"}, backends: map[string]backend.ObjectBackend{"r2-one": namedFake{f, "cloudflare_r2"}, "oss": namedFake{newFakeDirectBackend(), config.OSS}}}
 	m.fleet = fleet
-	m.sharedCORS.Fleet = fleet
 	m.Tokens.fleet = fleet
 	pool := config.StoragePool{ID: "private", Name: "private", Backends: []string{"oss"}}
 	if e := m.Tokens.ChangePool(ctx, "create", PoolRevision(""), pool); e != nil {

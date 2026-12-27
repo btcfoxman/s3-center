@@ -109,7 +109,6 @@ func (s *Service) RememberIDs(ctx context.Context, t Target, rules []types.CORSR
 const policyKey = "bucket_cors.shared_policy.v1"
 
 var ErrConflict = errors.New("共享规则已更改或正在同步，请重试")
-var ErrNotReady = errors.New("没有已验证共享 CORS 规则的可写存储桶")
 
 type Target interface {
 	CORSIdentity() string
@@ -323,62 +322,6 @@ func (s *Service) Targets(ctx context.Context, p Policy) []Status {
 		list = append(list, st)
 	}
 	return list
-}
-
-// Eligible applies only to new direct-upload placement. Existing reads and
-// idempotent upload sessions continue using their original backend.
-func (s *Service) Eligible(ctx context.Context, candidates []string) ([]string, error) {
-
-	base, err := s.ForProvider("").Policy(ctx)
-	if err != nil {
-		return nil, err
-	}
-	byProvider := map[string]Policy{"": base}
-	eligible := make([]string, 0, len(candidates))
-	for _, name := range candidates {
-		be, err := s.Fleet.GetBackend(name)
-		if err != nil {
-			continue
-		}
-		t, ok := TargetOf(be)
-		if !ok {
-			if len(base.Rules) == 0 {
-				eligible = append(eligible, name)
-			}
-			continue
-		}
-		vendor := provider(t)
-		p, found := byProvider[vendor]
-		if !found {
-			p, err = s.withProvider(ctx, base, vendor)
-			if err != nil {
-				return nil, err
-			}
-			byProvider[vendor] = p
-		}
-		if len(p.Rules) == 0 {
-			eligible = append(eligible, name)
-			continue
-		}
-		state := s.status(ctx, t, p).State
-		if state == "verified" || state == "browser_verified" {
-			eligible = append(eligible, name)
-			continue
-		}
-		// A provider snapshot may predate sharing an already-existing local rule.
-		// It can cover initial placement while reconciliation is in progress.
-		if state == "pending" {
-			raw, found, err := s.Store.GetRuntimeSetting(ctx, "bucket_cors."+targetKey(t))
-			var prior struct {
-				Rules    []types.CORSRule `json:"rules"`
-				Observed string           `json:"observed_at"`
-			}
-			if err == nil && found && json.Unmarshal([]byte(raw), &prior) == nil && prior.Observed != "" && equalRules(prior.Rules, Merge(prior.Rules, p)) {
-				eligible = append(eligible, name)
-			}
-		}
-	}
-	return eligible, nil
 }
 
 // Sync performs read/merge/write/read under the same lock as per-bucket edits.

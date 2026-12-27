@@ -14,9 +14,11 @@ import (
 
 	"github.com/afreidah/s3-orchestrator/internal/backend"
 	"github.com/afreidah/s3-orchestrator/internal/backend/backendtest"
+	"github.com/afreidah/s3-orchestrator/internal/bucketcors"
 	"github.com/afreidah/s3-orchestrator/internal/config"
 	"github.com/afreidah/s3-orchestrator/internal/store/core"
 	"github.com/afreidah/s3-orchestrator/internal/store/sqlite"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 type fakeDirectBackend struct {
@@ -335,5 +337,66 @@ func TestDirectMultipartCommitsOnlyAfterUpstreamHeadVerification(t *testing.T) {
 	}
 	if quota["r2-one"].BytesUsed != 6 {
 		t.Fatalf("committed quota = %d, want 6", quota["r2-one"].BytesUsed)
+	}
+}
+
+type unprivilegedR2 struct{ *fakeDirectBackend }
+
+func (unprivilegedR2) CORSBucket() string   { return "r2-one" }
+func (unprivilegedR2) CORSIdentity() string { return "test/r2-one" }
+func (unprivilegedR2) ProviderName() string { return "cloudflare_r2" }
+func (unprivilegedR2) ReadCORS(context.Context, string) ([]types.CORSRule, error) {
+	return nil, backend.ErrCORSAccess
+}
+func (unprivilegedR2) WriteCORS(context.Context, string, []types.CORSRule) error {
+	return backend.ErrCORSAccess
+}
+
+func TestUploadDuringSharedCORSAuthorizationFailure(t *testing.T) {
+	m, store, fake := newManagerFixture(t)
+	ctx := t.Context()
+	fleet := m.fleet.(staticFleet)
+	fleet.backends["r2-one"] = unprivilegedR2{fake}
+	svc := bucketcors.Service{Store: store, Fleet: fleet}
+	for _, origin := range []string{"https://original.example", "https://additional.example"} {
+		p, err := svc.Policy(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = svc.Change(ctx, "create", nil, types.CORSRule{AllowedMethods: []string{"GET", "HEAD"}, AllowedOrigins: []string{origin}, AllowedHeaders: []string{"Range"}}, p.Revision); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc.SyncFleet(ctx, false)
+	p, err := svc.Policy(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := svc.Targets(ctx, p); len(got) != 1 || got[0].State != "authorization_required" {
+		t.Fatal(got)
+	}
+	allowed := core.WithScope(ctx, &core.StorageScope{Owner: "client", Backends: []string{"r2-one"}})
+	denied := core.WithScope(ctx, &core.StorageScope{Owner: "other", Backends: []string{"oss"}})
+	req := CreateRequest{Bucket: "assets", Key: "direct.bin", Size: 6, ContentType: "application/octet-stream", IdempotencyKey: "cors-test-1"}
+	if _, err := m.Create(denied, req); !errors.Is(err, core.ErrNoSpaceAvailable) {
+		t.Fatal("outside pool", err)
+	}
+	one, err := m.Create(allowed, req)
+	if err != nil || one.Session.BackendName != "r2-one" {
+		t.Fatal("direct", err)
+	}
+	if err = m.Abort(allowed, one.Session.ID); err != nil {
+		t.Fatal(err)
+	}
+	req.Key, req.IdempotencyKey = "multi.bin", "cors-test-2"
+	if _, err := m.CreateMultipart(denied, req); !errors.Is(err, core.ErrNoSpaceAvailable) {
+		t.Fatal("outside pool", err)
+	}
+	multi, err := m.CreateMultipart(allowed, req)
+	if err != nil || multi.Session.BackendName != "r2-one" {
+		t.Fatal("multipart", err)
+	}
+	if err = m.Abort(allowed, multi.Session.ID); err != nil {
+		t.Fatal(err)
 	}
 }

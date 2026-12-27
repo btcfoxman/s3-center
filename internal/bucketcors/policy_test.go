@@ -78,9 +78,9 @@ func TestSharedPolicyAcrossExistingAndNewBuckets(t *testing.T) {
 	if f["a"].writes != 0 || f["b"].writes != 0 {
 		t.Fatal("duplicate or unauthorized write")
 	}
-	available, err := s.Eligible(ctx, f.BackendOrder())
-	if err != nil || !slices.Equal(available, []string{"a"}) {
-		t.Fatal(available, err)
+	status := s.Targets(ctx, p)
+	if len(status) != 2 || status[0].State != "verified" || status[1].State != "authorization_required" {
+		t.Fatal(status)
 	}
 	f["c"] = &testTarget{name: "c"}
 	if err = s.Sync(ctx, f["b"], "temporary", true); err != nil {
@@ -123,14 +123,12 @@ func TestProviderRulesAndOSSOwnership(t *testing.T) {
 	if e = ali.Change(ctx, "create", nil, desired, p.Revision); e != nil {
 		t.Fatal(e)
 	}
-	ready, e := svc.Eligible(ctx, f.BackendOrder())
-	if e != nil || !slices.Equal(ready, []string{"cos"}) {
-		t.Fatal(ready, e)
+	if targets := ali.Targets(ctx, p); len(targets) != 1 || targets[0].State != "pending" {
+		t.Fatal(targets)
 	}
 	svc.SyncFleet(ctx, false)
-	ready, e = svc.Eligible(ctx, f.BackendOrder())
-	if e != nil || len(ready) != 2 || len(f["oss"].rules) != 2 || f["cos"].writes != 0 {
-		t.Fatal(ready, e)
+	if targets := ali.Targets(ctx, p); len(targets) != 1 || targets[0].State != "verified" || len(f["oss"].rules) != 2 || f["cos"].writes != 0 {
+		t.Fatal(targets)
 	}
 	p, _ = ali.Policy(ctx)
 	i := 0
