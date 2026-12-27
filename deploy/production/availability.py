@@ -46,60 +46,42 @@ def main():
         if status!=200:
             raise SystemExit("HEALTH dashboard failure HTTP %d"%status)
         return json.loads(data)
-    for path in ["/health/ready","/metrics"]:
-        status,_,data=request("GET",path)
-        report(path,status)
-        if path=="/metrics":
-            for line in data.decode().splitlines():
-                if line.startswith("s3o_requests_total{") or (line.startswith("s3o_") and "{" in line and '503' in line.split("}")[0]):
-                    if re.fullmatch(r's3o_[a-z_]+[{]([a-z_]+="[A-Z0-9]{1,12}",?)+[}] [0-9.e+]+',line):
-                        report(line)
+    import uuid,datetime
     pools=api("bucket-pools")
-    report("policies",len(pools["tokens"]),"backends",len(pools["backends"]))
-    for scope in ("@all","@cloudflare_r2","@aliyun_oss","@tencent_cos"):
-        a=api("bucket-cors",scope)
-        report(scope,"rules",len(a["rules"]),"states",dict(Counter(t["state"] for t in a["targets"])))
-        for rule in a["rules"]:
-            report(scope,"methods",[m for m in ["GET","HEAD","PUT","POST","DELETE"] if m in rule["AllowedMethods"]],"origins",len(rule["AllowedOrigins"]))
-    for b in pools["backends"]:
-        r=api("bucket-cors",b["name"])
-        report("CORS",b["provider"],r["source"],len(r["rules"]),"paused",b.get("paused"),"free",b.get("admissible_bytes"))
-    compose=["docker","compose","--env-file",".env","--env-file",".image.env"]
-    for label in (service,"cloudflared","postgres"):
-        cid=subprocess.check_output(compose+["ps","-q",label],cwd=root,text=True).strip()
-        if not cid: continue
-        info=json.loads(subprocess.check_output(["docker","inspect","--format","{{json .State}}",cid],text=True))
-        report("service",label,"started",info["StartedAt"],info["Status"],"oom",info["OOMKilled"])
-        lines=subprocess.check_output(["docker","logs","--timestamps","--since","8h","--tail","30000",cid],stderr=subprocess.STDOUT,timeout=25).decode(errors="replace").splitlines()
-        groups=Counter()
-        intervals=Counter()
-        errors=Counter()
-        fields=Counter()
-        for line in lines:
-            try:
-                o=json.loads(line.split(" ",1)[1])
-                if not isinstance(o,dict):o={}
-            except Exception:
-                o={}
-            low=line.lower()
-            status=str(o.get("status",o.get("status_code","")))
-            if not status:
-                m=re.search(r'(?:status|status_code|http_status|code)[= :"]+([1-5][0-9]{2})\b',low)
-                if m:status=m.group(1)
-            if status.isdigit() and len(status)==3:
-                route=next((k for k in ["/v1/objects/presign","/v1/objects/delete","/v1/objects","/v1/uploads","/v1/multipart","/health","/ui/","/metrics","/admin/"] if k in low),"other")
-                groups[route+" "+status]+=1
-                if status[0]=="5": intervals[line[:13]]+=1
-            for k in ("bucket_cors_pending","pool_settings_unavailable","token_settings_unavailable","access_settings_unavailable","connection refused","connection reset","unable to reach","context canceled","timeout","deadline exceeded","too many clients","circuit breaker","no space","out of memory","broken pipe","status=503","http 503","error 503","error 1033","database is unavailable","database connection","slowdown","accessdenied","cors.shared.changed","bucket.cors.changed","runtime error","panic","fatal","tunnel connection","error","warn"):
-                if k in low:errors[k]+=1
-            if re.match(r"^20[0-9][0-9]-",line):fields["structured" if o else "text"]+=1
-        report(label,"rows",len(lines),"format",dict(fields),"route",groups.most_common(25))
-        report(label,"5xxUTC",dict(intervals),"markers",dict(errors))
-    query="""SELECT to_char(date_trunc('hour', created_at at time zone 'UTC'),'MM-DD HH24'), status, count(*)
-             FROM upload_sessions WHERE created_at > now()-interval '8 hours' GROUP BY 1,2 ORDER BY 1,2"""
-    q=subprocess.run(compose+["exec","-T","postgres","psql","-XAtq","-U","s3_center","-d","s3_center","-c",query],cwd=root,text=True,capture_output=True,timeout=12)
-    report("sessions UTC",q.returncode, [v for v in q.stdout.splitlines() if re.fullmatch(r"[0-9 -]+[|][a-z_]+[|][0-9]+",v)])
-
+    policy=api("bucket-cors","@all")
+    def local(ts):
+        dt=datetime.datetime.fromisoformat(ts[:19]).replace(tzinfo=datetime.timezone.utc)
+        return dt.astimezone(datetime.timezone(datetime.timedelta(hours=8))).strftime("%m-%d %Hh%Mm%Ss")
+    for line in subprocess.check_output(["docker","logs","--timestamps","--since","8h","--tail","30000",container],stderr=subprocess.STDOUT,timeout=20).decode(errors="replace").splitlines():
+        if "cors.shared.changed" in line:
+            msg=json.loads(line.split(" ",1)[1])
+            report("shared change Taipei",local(line),next((a for a in ("create","update","delete") if a in msg.values()),"changed"))
+    for i,rule in enumerate(policy["rules"]):
+        report("global rule",i+1,"methods", [m for m in ["GET","HEAD","PUT"] if m in rule["AllowedMethods"]],
+               "wildcard",any("*" in o for o in rule["AllowedOrigins"]),
+               "range",rule.get("AllowedHeaders")==["Range"],"etag","etag" in [h.lower() for h in rule.get("ExposeHeaders") or []])
+    for idx,b in enumerate(pools["backends"]):
+        if b["provider"]!="cloudflare_r2":continue
+        actual=api("bucket-cors",b["name"])
+        report("R2",idx,"snapshot time Taipei",local(actual["observed_at"]) if actual.get("observed_at") else "none")
+        for i,rule in enumerate(policy["rules"]):
+            status,_,raw=request("POST","/ui/api/bucket-cors",json.dumps(dict(action="check_browser_read",backend=b["name"],rule=rule)),auth)
+            passed=status==200 and json.loads(raw).get("verified") is True
+            matches=sum(any(o in r["AllowedOrigins"] for r in actual["rules"]) for o in rule["AllowedOrigins"])
+            report("R2",idx,"rule",i+1,"exact origin in snapshot",matches,"browser read verified",passed,"check status",status)
+    keys={"production":"DIRECT_UPLOAD_TOKEN","lib2api":"S3_CENTER_TOKEN_LIB2API","ai-print3d":"S3_CENTER_TOKEN_PRINT3D"}
+    for idx,t in enumerate(pools["tokens"]):
+        if t["pools"]!=["r2-only"] or t["name"] not in keys or "uploads:write" not in t["scopes"]:continue
+        bearer={"Authorization":"Bearer "+env[keys[t["name"]]],"Content-Type":"application/json","Idempotency-Key":str(uuid.uuid4())}
+        obj=dict(bucket="assets",key=(t["prefixes"] or [""])[0]+"availability-"+uuid.uuid4().hex+".bin",size=1,content_type="application/octet-stream")
+        status,_,raw=request("POST","/v1/uploads",json.dumps(obj),bearer)
+        code=json.loads(raw).get("error",{}).get("code")
+        report("R2 policy",idx,"upload grant HTTP",status,code if code in ["bucket_cors_pending","access_settings_unavailable","token_settings_unavailable","pool_settings_unavailable","insufficient_capacity"] else "-")
+        if status==201:
+            report("cancelled HTTP",request("DELETE","/v1/uploads/"+json.loads(raw)["id"],headers=bearer)[0])
+        params=urllib.parse.urlencode(dict(bucket="assets",prefix=(t["prefixes"] or [""])[0],max_keys=1))
+        if "objects:list" in t["scopes"]:
+            report("R2 policy",idx,"listing HTTP",request("GET","/v1/objects?"+params,headers=bearer)[0])
 if __name__ == "__main__":
     try:
         main()
