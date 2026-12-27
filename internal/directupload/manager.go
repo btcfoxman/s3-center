@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/afreidah/s3-orchestrator/internal/backend"
-	"github.com/afreidah/s3-orchestrator/internal/bucketcors"
 	"github.com/afreidah/s3-orchestrator/internal/config"
 	"github.com/afreidah/s3-orchestrator/internal/store/core"
 )
@@ -28,15 +27,14 @@ type CreateResult struct {
 }
 
 type Manager struct {
-	sharedCORS *bucketcors.Service
-	Tokens     *TokenRegistry
-	cfg        config.DirectUploadConfig
-	store      core.DirectUploadStore
-	metadata   core.MetadataStore
-	settings   core.RuntimeSettingsStore
-	fleet      Fleet
-	buckets    map[string]struct{}
-	log        *slog.Logger
+	Tokens   *TokenRegistry
+	cfg      config.DirectUploadConfig
+	store    core.DirectUploadStore
+	metadata core.MetadataStore
+	settings core.RuntimeSettingsStore
+	fleet    Fleet
+	buckets  map[string]struct{}
+	log      *slog.Logger
 }
 
 // Fleet is the live backend registry surface direct uploads need.
@@ -84,9 +82,6 @@ func NewWithFleet(cfg *config.DirectUploadConfig, store core.MetadataStore, flee
 	manager := &Manager{Tokens: NewTokenRegistry(cfg.Tokens, settings), cfg: *cfg, store: direct, metadata: store, settings: settings, fleet: fleet, buckets: allowed, log: slog.Default().With("component", "direct_upload")}
 	manager.Tokens.fleet = fleet
 	manager.Tokens.seeds = cfg.Pools
-	if s, ok := store.(bucketcors.Store); ok {
-		manager.sharedCORS = &bucketcors.Service{Store: s, Fleet: fleet}
-	}
 	return manager, nil
 }
 
@@ -187,17 +182,10 @@ func (m *Manager) reserve(ctx context.Context, r *CreateRequest, maxSize int64) 
 	if len(candidates) == 0 {
 		return nil, false, core.ErrNoSpaceAvailable
 	}
-	if m.sharedCORS != nil {
-		candidates, err = m.sharedCORS.Eligible(ctx, candidates)
-		if err != nil {
-			return nil, false, err
-		}
-	}
+	// Browser CORS synchronization does not decide upload authorization or
+	// capacity. Keep the pool, pause and size filters above for both upload modes.
 	session, err := m.store.ReserveUpload(ctx, &core.ReserveUploadParams{ID: id, IdempotencyKey: r.IdempotencyKey, LegacyIdempotencyKey: legacyKey, LogicalKey: logical, PhysicalKey: physical, DeclaredBytes: r.Size, ContentType: r.ContentType, ExpiresAt: time.Now().UTC().Add(m.cfg.SessionTTL), Candidates: candidates})
 	if err != nil {
-		if len(candidates) == 0 && errors.Is(err, core.ErrNoSpaceAvailable) {
-			return nil, false, bucketcors.ErrNotReady
-		}
 		return nil, false, err
 	}
 	created := session.ID == id
