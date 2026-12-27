@@ -6,28 +6,34 @@
 
 ## 推荐：隔离浏览器快速接入
 
-管理员不再需要手工寻找 Account ID、R2 Access Key 和 Secret。登录管理端，在 **Cloudflare 账号额度** 区域点击 **新增 CF 身份**：
+管理员不再需要手工寻找 Account ID、R2 Access Key 和 Secret。登录管理端，在 **设置 → 账号与配置** 点击 **新增存储账号**，选择 Cloudflare R2：
 
-1. 首次使用先下载 Connector 2.1 ZIP，解压后运行 `powershell -ExecutionPolicy Bypass -File .\install.ps1`。它只为当前 Windows 用户注册 `s3center://`，不需要管理员权限，并要求安装最新 Google Chrome。若曾安装旧版，也必须运行一次新版安装脚本；旧 Profile 会保留以便恢复，但 2.1 不会再打开它。
+1. 首次使用先下载当前版本的 Connector ZIP，解压后运行 `powershell -ExecutionPolicy Bypass -File .\install.ps1`。它只为当前 Windows 用户注册 `s3center://`，不需要管理员权限，并要求安装最新 Google Chrome。若曾安装旧版，也必须运行一次新版安装脚本；旧 Profile 会保留以便恢复，但 2.1 不会再打开它。
 2. 填写身份备注，以及该 CF 身份固定使用的代理（HTTP、HTTPS、SOCKS5/SOCKS5H，均可含用户名密码）。
 3. 点击 **创建隔离登录**，再点击 **打开隔离 Cloudflare 登录**。
 4. Connector 在 `%LOCALAPPDATA%\S3Center\Profiles\<profile-id>\browser-chrome-v1` 启动真正的原生 Chrome 进程，不使用本机默认 Profile、Edge、Playwright、WebDriver 或远程调试。新 Profile 初始不绑定浏览器账号，并关闭同步、首次启动资料导入、扩展和密码保存。代理凭据由 Connector 内存中的随机本机转发端口承接，本机控制页经同一路由访问 Cloudflare trace 校验出口 IP；代理失败会终止，不会回退本机直连。
 5. 在本机控制页点击 **打开 Cloudflare 官方页面**，在新标签页登录对应 CF 身份。预填页面的权限和名称已填好；确认创建后，复制只显示一次的 **API Token**，并把 Token 与当前 Cloudflare Account 页面地址粘贴回本机控制页。Connector 会从地址中取得 Account ID，再经随机 `127.0.0.1` 桥接安全导入。
-6. 服务端通过同一代理验证这个临时引导 Token，并列出所选 Account 的 R2 Bucket。选择一个 Bucket 后，系统创建只允许该 Bucket 读写的 R2 S3 凭据，等待 Cloudflare IAM 全局生效后验证连接、加密落库，最后自动撤销引导 Token。
+6. 服务端通过同一代理验证这个临时引导 Token，并列出所选 Account 的 R2 Bucket。选择一个 Bucket 后，系统创建或复用该账号的 R2 管理令牌，首次接入该桶时再创建只允许该桶读写的 R2 S3 凭据，等待 Cloudflare IAM 全局生效后验证连接、加密落库，最后自动撤销引导 Token。
 
 每个登录身份拥有独立 Cookie、Profile ID 和代理绑定，不会与另一个 CF 身份共用浏览器状态。自定义 URI 里只有一次性票据，没有代理密码；票据兑换响应禁止缓存且只能读取一次。Profile 元数据只记录脱敏的代理 endpoint，不记录代理认证信息。
 
 > Connector 1.x 曾通过 Playwright 启动浏览器。Cloudflare 的生产验证明确不支持自动化浏览器，可能在登录时显示 `There was a problem with verification`。Connector 2.0 虽已移除 Playwright，但 Edge 仍可能根据 Windows 登录自动绑定本机 Microsoft 账号。Connector 2.1 因此改为全新的 Chrome-only Profile，并使用独立本机控制页；不再加载扩展，也不观察或修改 Cloudflare 登录页。
 
-临时引导 Token 只存在于服务端内存中的短期会话（生产默认 20 分钟），不写数据库或日志。完成选择后，系统使用它创建一个仅限目标 Bucket 的 Account-owned R2 Token，将 R2 Access Key / Secret 和代理整体加密保存，然后通过 Cloudflare API 撤销引导 Token 并从内存清除。创建后端失败时，刚创建的 Bucket Token 会自动撤销，引导 Token 保留到当前会话结束以便重试；若放弃流程，应在 Cloudflare Account API Tokens 页面手动撤销 `S3 Center temporary onboarding`。
+临时引导 Token 只存在于服务端内存中的短期会话（生产默认 20 分钟），不写数据库或日志。完成选择后，系统将账号级管理凭据与每个桶的 R2 Access Key / Secret 分开加密保存，然后通过 Cloudflare API 撤销引导 Token 并从内存清除。创建后端失败时，刚创建的 Bucket Token 会自动撤销，引导 Token 保留到当前会话结束以便重试；若放弃流程，应在 Cloudflare Account API Tokens 页面手动撤销 `S3 Center temporary onboarding`。
 
-同一身份要接入更多 Bucket 时，点击账号卡片的 **登录 / 添加 Bucket**，复用原 Profile 与原代理再次创建临时引导 Token 即可。修改账号代理时，系统会为该身份生成新的 Profile ID，防止旧 Cookie 在不同出口间复用。
+旧账号请逐个在 **设置 → 账号与配置 → 补充管理授权** 打开原 Profile，按现有步骤授权，选择标记为「已接入」的任一桶，点击「确认管理授权」。同账号所有已接入桶都会同步现有共享规则。原桶密钥、Bearer Token、前缀、池和额度保持不变。
+
+首次授权会保存名为 <code>s3-center/settings/账号ID</code> 的账号级管理令牌，权限只有 [Workers R2 Storage Write](https://developers.cloudflare.com/r2/api/tokens/)，可管理该账号全部 R2 桶和对象，没有创建或撤销 API Token 的权限。服务仅用它验证账号桶列表和管理 CORS。备份数据库时请妥善保管原有 managed_backends.master_key。管理令牌被撤销后，在账号卡片重新授权。若永久停用账号，请在 Cloudflare 撤销对应的管理令牌和不再使用的桶密钥。
+
+日常读取、编辑、复制和同步 CORS 规则无需启动 Connector。管理令牌缺失或失效时，设置页可能只显示上次快照。S3C 仍可按原权限签发上传地址，浏览器能否使用该地址取决于桶实际生效的跨域规则。
+
+同一身份要接入更多 Bucket 时，点击账号卡片的 **重新授权 / 添加桶**，复用原 Profile 与原代理再次创建临时引导 Token 即可。修改账号代理时，系统会为该身份生成新的 Profile ID，防止旧 Cookie 在不同出口间复用。
 
 预填的临时 Account API Token 包含：
 
 - `Account Settings Read`：识别目标 Account。
 - `Workers R2 Storage Write`：发现 R2 Bucket，并允许安全委派 Bucket 级权限。
-- `Account API Tokens Write`：创建和撤销 Bucket 级 R2 Token，以及撤销引导 Token 自身。
+- `Account API Tokens Write`：创建和撤销账号级 R2 管理令牌及 Bucket 级 R2 Token，以及撤销引导 Token 自身。
 
 Cloudflare 的公共 OAuth scope 目录当前不暴露 `Account API Tokens Write`，所以单纯 OAuth 登录无法自动生成长期 R2 S3 凭据；这也是采用“官方预填页面 + 一次性引导 Token”的原因。Cloudflare Access 不是本流程依赖，管理端仍使用自身登录会话与 CSRF 防护；如需企业身份门禁，可在管理域名前额外叠加 Access。
 

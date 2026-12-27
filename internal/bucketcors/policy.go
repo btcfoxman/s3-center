@@ -135,6 +135,7 @@ type Store interface {
 	CompareAndSwapRuntimeSetting(context.Context, string, string, string) (bool, error)
 }
 type Service struct {
+	R2       *R2Grants
 	provider string
 	Store    Store
 	Fleet    Fleet
@@ -345,6 +346,10 @@ func (s *Service) syncLocked(ctx context.Context, t Target, token string, force 
 	var observed string
 	err = func() error {
 		var readErr error
+		token, readErr = s.ManagementToken(ctx, t, token)
+		if readErr != nil {
+			return readErr
+		}
 		actual, readErr = t.ReadCORS(ctx, token)
 		if readErr != nil {
 			return readErr
@@ -394,7 +399,7 @@ func (s *Service) syncLocked(ctx context.Context, t Target, token string, force 
 	}
 	// Missing credentials for a later read cannot revoke evidence from an
 	// authorized read of this same generation.
-	if errors.Is(err, backend.ErrCORSAccess) && previous.State == "verified" {
+	if errors.Is(err, backend.ErrCORSAccess) && token == "" && previous.State == "verified" {
 		return err
 	}
 	if err == nil && st.State == "verified" {

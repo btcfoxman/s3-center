@@ -32,6 +32,11 @@ def respond(route):
             return route.fulfill(path=file)
     if req.method == "POST":
         writes.append(req.post_data_json)
+    if path.endswith("/cloudflare-onboarding/start") and req.post_data_json["provider"] == "cloudflare_r2":
+        return route.fulfill(json={"session": {"id":"r2-session","profile_id":"cf-test","proxy":"direct","expires_at":"2035-01-01T00:00:00Z"}})
+    if path.endswith("/cloudflare-onboarding/status") and urlparse(req.url).query == "id=r2-session":
+        return route.fulfill(json={"session":{"status":"authorized","accounts":[
+            {"name":"Existing","id":"a"*32,"buckets":[{"name":"new-bucket"},{"name":"existing"}]}]}})
     if path.endswith("/cloudflare-onboarding/start"):
         return route.fulfill(json={"session": {"id":"oss-session","profile_id":"oss-test","proxy":"direct","expires_at":"2035-01-01T00:00:00Z"}})
     if path.endswith("/cloudflare-onboarding/status"):
@@ -181,6 +186,17 @@ with sync_playwright() as pw:
     page.click("#ss-token-form button[type=submit]")
     page.click("#ss-general-tab")
     assert writes[-1]["policy"]["pools"] == ["oss-only"]
+    assert "已保存 R2 管理凭据" in page.inner_text("#ss-general")
+    page.get_by_role("button", name="补充管理授权").click()
+    assert page.is_disabled("#cloud-provider")
+    assert page.input_value("#oauth-existing-account") == "a"*32
+    page.click("#oauth-start")
+    page.wait_for_selector("#oauth-bucket")
+    assert page.input_value("#oauth-bucket") == "existing"
+    assert page.inner_text("#oauth-complete") == "确认管理授权"
+    page.select_option("#oauth-bucket", "new-bucket")
+    assert page.inner_text("#oauth-complete") == "授权并接入新桶"
+    page.click("#account-cancel")
     page.click("#account-add-btn")
     for provider in ("aliyun_oss", "tencent_cos", "cloudflare_r2"):
         page.select_option("#cloud-provider", provider)

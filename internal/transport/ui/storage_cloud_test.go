@@ -12,6 +12,10 @@ import (
 func TestStorageCloudDashboard(t *testing.T) {
 	var body bytes.Buffer
 	page := dashboardPage{Data: &dashboard.Data{TopLevelEntries: &core.DirectoryListResult{}}, Buckets: []string{"assets"}, ManagedBackendsEnabled: true, CloudflareOAuthEnabled: true, DirectUploadEnabled: true, IndexOnly: true}
+	page.CloudflareAccounts = []cloudflareAccountUsage{
+		{Provider: "CF / R2", Label: "Existing", AccountID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Buckets: []string{"existing"}, PauseEditable: true, R2Management: "missing"},
+		{Provider: "CF / R2", Label: "Saved", AccountID: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", Buckets: []string{"other"}, PauseEditable: true, R2Management: "saved"},
+	}
 	if e := loadTemplates().ExecuteTemplate(&body, "dashboard.html", page); e != nil {
 		t.Fatal(e)
 	}

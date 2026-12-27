@@ -147,8 +147,8 @@
     const observed = cors.observed_at && new Date(cors.observed_at).toLocaleString();
     el('ss-cors-source').textContent = shared ? '共享规则适用于所选范围，新桶接入时自动同步。'
       : editable ? '已从存储桶读取实时规则。'
-      : observed ? '只读 · 最近同步于 ' + observed + '。连接管理凭据可刷新并编辑。'
-      : '连接管理凭据后，可查看和编辑这个桶的跨域规则。';
+      : observed ? '只读 · 最近同步于 ' + observed + '。请在「账号与配置」中为 R2 账号补充或更新管理授权。'
+      : '请在「账号与配置」中为 R2 账号补充或更新管理授权，再读取跨域规则。';
     el('ss-cors-list').hidden = cors.source === 'authorization_required';
     if (shared && cors.targets.length) {
       const states = {pending:'待同步', verified:'已回读存储桶', browser_verified:'跨域读取已实测', authorization_required:'待账号授权', failed:'同步失败'};
@@ -307,7 +307,7 @@
     const destination = {backend, cloudflare_token:token};
     const state = await request('bucket-cors', {...destination, action:'read'});
     if (state.source !== (shared ? 'shared' : 'live') || !state.revision) {
-      throw new Error('目标范围当前只读，请先提供目标桶的管理凭据。');
+      throw new Error('目标范围当前只读。请检查目标桶权限，R2 可在「账号与配置」中补充管理授权。');
     }
     const key = ruleKey(rule);
     if (state.rules.some(r => ruleKey(r) === key)) return label+' 已有相同规则，未重复添加。';

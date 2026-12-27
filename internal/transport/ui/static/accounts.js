@@ -132,7 +132,15 @@
   const ossMode = document.getElementById('oss-mode');
   const ossModeRow = document.getElementById('oss-mode-row');
   const keyNote = document.getElementById('oauth-key-note');
+  let connectedBuckets = [];
   function describeKeyMode() {
+    if (provider.value === 'cloudflare_r2') {
+      const existing = connectedBuckets.includes(oauthBucket.value);
+      keyNote.querySelector('b').textContent = existing ? '保留原桶密钥' : '每个桶使用独立密钥';
+      keyNote.querySelector('span').textContent = '加密保存账号级 R2 管理令牌，用于跨域设置。该权限也允许管理本账号所有桶和对象。引导令牌将在成功后撤销。';
+      oauthCompleteButton.textContent = existing ? '确认管理授权' : '授权并接入新桶';
+      return;
+    }
     const saving = !ossModeRow.hidden && ossMode.value === 'existing';
     const choose = !ossModeRow.hidden && !ossMode.value;
     keyNote.querySelector('b').textContent = choose ? '按密钥权限选择' : saving ? '加密保存已有密钥' : '创建桶级身份';
@@ -140,7 +148,7 @@
       ? '只有 OSS 权限时请选择已有密钥。创建新身份需要管理 RAM 用户、策略和密钥的权限。'
       : saving
         ? '仅接入所选桶。密钥自身的云端权限不会缩小，请使用仅授权目标桶的 RAM 用户长期密钥。接入后请保留该密钥。'
-        : 'R2 自动撤销引导 Token。OSS / COS 仅用于引导的长期密钥请在完成或放弃后撤销。';
+        : 'OSS / COS 仅用于引导的长期密钥请在完成或放弃后撤销。';
     oauthCompleteButton.textContent = choose ? '确认接入' : saving ? '保存密钥并接入' : '创建桶级凭据并接入';
   }
   function offerOSSKey(enabled) {
@@ -203,7 +211,7 @@
       oauthCompleteButton.disabled = true;
       oauthAccount.disabled = true;
       oauthBucket.disabled = true;
-      setStatus(oauthStatus, 'checking', storeKey ? '正在验证 OSS 密钥并同步共享 CORS 规则…' : '正在创建桶级凭据并同步共享 CORS 规则…');
+      setStatus(oauthStatus, 'checking', provider.value === 'cloudflare_r2' ? '正在验证 R2 管理授权并同步共享 CORS 规则…' : storeKey ? '正在验证 OSS 密钥并同步共享 CORS 规则…' : '正在创建桶级凭据并同步共享 CORS 规则…');
       postJSON('api/cloudflare-onboarding/complete', {
         ...(storeKey ? {store_oss_key:true} : {}),
         ...cloudFields(oauthCompleteForm),session_id: sessionID, account_id: oauthAccount.value, bucket: oauthBucket.value,
@@ -225,6 +233,7 @@
     button.addEventListener('click', function () {
       if (!dialog || !oauthStartForm) return;
       resetOAuthFlow();
+      connectedBuckets = (button.dataset.connectedBuckets || '').split(' ').filter(Boolean);
       oauthExistingAccount.value = button.dataset.accountId || '';
       provider.value=oauthExistingAccount.value.startsWith('oss-')?'aliyun_oss':oauthExistingAccount.value.startsWith('cos-')?'tencent_cos':'cloudflare_r2';
       provider.disabled=true;configureCloud();
@@ -232,11 +241,11 @@
       oauthProxyURL.value = '';
       oauthProxyURL.disabled = true;
       oauthProxyURL.placeholder = '沿用账号已加密保存的代理；如需修改请先使用卡片上的代理设置';
-      oauthStartButton.textContent = '重新登录 / 添加 Bucket';
+      oauthStartButton.textContent = connectedBuckets.length ? '使用原 Profile 授权' : '重新登录 / 添加 Bucket';
       selectTab('oauth-panel');
       dialog.showModal();
       dialog.scrollTop = 0;
-      setStatus(oauthStatus, '', '将沿用该账号绑定的隔离 Profile 与代理出口。');
+      setStatus(oauthStatus, '', connectedBuckets.length ? '沿用此账号的 Profile 和代理。补授权请选择已接入的桶。' : '将沿用该账号绑定的隔离 Profile 与代理出口。');
     });
   });
 
@@ -248,6 +257,7 @@
     if (!oauthStartForm) return;
     oauthStartForm.reset();oauthCompleteForm.reset();
     offerOSSKey(false);
+    connectedBuckets = [];
     oauthExistingAccount.value = '';
     oauthProxyURL.disabled = false;
     oauthProxyURL.placeholder = 'http://user:pass@203.0.113.10:8080';
@@ -330,7 +340,7 @@
       renderAccounts();
       oauthCompleteForm.hidden = false;
       oauthLaunchButton.disabled = true;
-      setStatus(oauthStatus, 'success', '发现完成。请选择要接入的 Bucket。');
+      setStatus(oauthStatus, 'success', connectedBuckets.length ? '选择已接入的桶即可补充账号授权。选择新桶会创建独立桶密钥。' : '发现完成。请选择要接入的 Bucket。');
       oauthCompleteForm.scrollIntoView({behavior: 'smooth', block: 'nearest'});
     }
   }
@@ -353,11 +363,16 @@
     (account && account.buckets || []).forEach(function (bucket) {
       const option = document.createElement('option');
       option.value = bucket.name;
-      option.textContent = bucket.name + ' · ' + (bucket.location || bucket.jurisdiction || 'default');
+      const existing = connectedBuckets.includes(bucket.name);
+      option.textContent = bucket.name + ' · ' + (bucket.location || bucket.jurisdiction || 'default') + (existing ? ' · 已接入' : '');
       oauthBucket.appendChild(option);
     });
+    const firstConnected = [...oauthBucket.options].find(option => connectedBuckets.includes(option.value));
+    if (firstConnected) oauthBucket.value = firstConnected.value;
+    describeKeyMode();
     oauthCompleteButton.disabled = oauthBucket.options.length === 0;
   }
+  if (oauthBucket) oauthBucket.addEventListener('change', describeKeyMode);
 
   function setStatus(element, state, message) {
     if (!element) return;

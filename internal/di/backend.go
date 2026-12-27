@@ -222,6 +222,13 @@ func ProvideBackendManagement(i do.Injector) (*backendmanage.Manager, error) {
 	var shared *bucketcors.Service
 	if policyStore, ok := store.(bucketcors.Store); ok {
 		shared = &bucketcors.Service{Store: policyStore, Fleet: runtime}
+		if cfg.ManagedBackends.Enabled {
+			grants, err := bucketcors.NewR2Grants(policyStore, cfg.ManagedBackends.MasterKey)
+			if err != nil {
+				return nil, err
+			}
+			shared.R2 = grants
+		}
 	}
 	return backendmanage.New(backendmanage.ManagerDeps{
 		SharedCORS: shared,
@@ -239,8 +246,12 @@ func ProvideCloudflareOnboarding(i do.Injector) (*cloudflareonboard.Service, err
 	if r.err != nil {
 		return nil, r.err
 	}
+	var grants *bucketcors.R2Grants
+	if manager.SharedCORS != nil {
+		grants = manager.SharedCORS.R2
+	}
 	return cloudflareonboard.New(&cloudflareonboard.Options{
-		Config: cfg.CloudflareOAuth, Backends: manager,
+		Grants: grants, Config: cfg.CloudflareOAuth, Backends: manager,
 	})
 }
 

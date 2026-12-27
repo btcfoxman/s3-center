@@ -145,7 +145,7 @@ func (s *Service) createBucketToken(
 	account Account,
 	bucket Bucket,
 ) (string, string, error) {
-	permissionID, err := s.bucketWritePermissionID(ctx, client, bootstrapToken, account.ID)
+	permissionID, err := s.permissionID(ctx, client, bootstrapToken, account.ID, "Workers R2 Storage Bucket Item Write", "com.cloudflare.edge.r2.bucket")
 	if err != nil {
 		return "", "", err
 	}
@@ -171,21 +171,21 @@ func (s *Service) createBucketToken(
 	return envelope.Result.ID, hex.EncodeToString(secret[:]), nil
 }
 
-func (s *Service) bucketWritePermissionID(ctx context.Context, client *http.Client, token, accountID string) (string, error) {
+func (s *Service) permissionID(ctx context.Context, client *http.Client, token, accountID, name, scope string) (string, error) {
 	path := "/accounts/" + url.PathEscape(accountID) + "/tokens/permission_groups?" + url.Values{
-		"name":  {"Workers R2 Storage Bucket Item Write"},
-		"scope": {"com.cloudflare.edge.r2.bucket"},
+		"name":  {name},
+		"scope": {scope},
 	}.Encode()
 	var envelope apiEnvelope[[]permissionGroup]
 	if err := s.doAPI(ctx, client, http.MethodGet, path, token, nil, &envelope); err != nil {
 		return "", err
 	}
 	for _, permission := range envelope.Result {
-		if permission.Name == "Workers R2 Storage Bucket Item Write" && permission.ID != "" {
+		if permission.Name == name && permission.ID != "" {
 			return permission.ID, nil
 		}
 	}
-	return "", errors.New("cloudflare did not expose the bucket-scoped R2 write permission; verify the bootstrap token permissions")
+	return "", fmt.Errorf("cloudflare did not expose %s, verify the bootstrap token permissions", name)
 }
 
 func (s *Service) deleteAccountToken(ctx context.Context, client *http.Client, bootstrapToken, accountID, tokenID string) error {
@@ -248,6 +248,9 @@ func (s *Service) doAPI(
 		message := strings.Join(messages, "; ")
 		if message == "" {
 			message = response.Status
+		}
+		if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+			return fmt.Errorf("%w: %s", errAccessDenied, message)
 		}
 		return fmt.Errorf("cloudflare API rejected the request: %s", message)
 	}

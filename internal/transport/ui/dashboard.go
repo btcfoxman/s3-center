@@ -55,6 +55,7 @@ type dashboardPage struct {
 }
 
 type cloudflareAccountUsage struct {
+	R2Management       string
 	Provider           string
 	Metered            bool
 	Label              string
@@ -321,6 +322,23 @@ func (h *Handler) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.backendManagement != nil {
 		page.CloudflareAccounts = cloudflareUsage(h.backendManagement.List(), data)
+		if shared := h.backendManagement.SharedCORS; shared != nil && shared.R2 != nil {
+			for i := range page.CloudflareAccounts {
+				a := &page.CloudflareAccounts[i]
+				if a.Provider != "CF / R2" || a.AccountID == "" {
+					continue
+				}
+				grant, _, err := shared.R2.Load(r.Context(), a.AccountID)
+				switch {
+				case err != nil:
+					a.R2Management = "unavailable"
+				case grant.Token == "":
+					a.R2Management = "missing"
+				default:
+					a.R2Management = "saved"
+				}
+			}
+		}
 	}
 	var buf bytes.Buffer
 	if err := h.templates.ExecuteTemplate(&buf, "dashboard.html", page); err != nil {

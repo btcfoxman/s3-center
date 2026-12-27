@@ -22,6 +22,21 @@ import (
 var ErrCORSAccess = errors.New("存储凭据缺少桶 CORS 管理权限")
 var r2Endpoint = regexp.MustCompile(`^([0-9a-f]{32})(?:\.(eu|fedramp|us))?\.r2\.cloudflarestorage\.com$`)
 
+func (b *S3Backend) R2AccountID() string {
+	if b.provider != "cloudflare_r2" {
+		return ""
+	}
+	u, err := url.Parse(b.endpoint)
+	if err != nil || u.Scheme != "https" {
+		return ""
+	}
+	m := r2Endpoint.FindStringSubmatch(strings.ToLower(u.Hostname()))
+	if m == nil {
+		return ""
+	}
+	return m[1]
+}
+
 func (b *S3Backend) CORSBucket() string   { return b.bucket }
 func (b *S3Backend) CORSIdentity() string { return b.endpoint + "/" + b.bucket }
 

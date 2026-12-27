@@ -289,7 +289,16 @@ func (h *Handler) handleBucketCORS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if change.Action == "read" {
-		snapshot, err := readCORS(r.Context(), target, change.CloudflareToken)
+		token := change.CloudflareToken
+		if h.backendManagement != nil {
+			var grantErr error
+			token, grantErr = h.backendManagement.SharedCORS.ManagementToken(r.Context(), target, token)
+			if grantErr != nil {
+				writeCORSError(w, grantErr)
+				return
+			}
+		}
+		snapshot, err := readCORS(r.Context(), target, token)
 		if errors.Is(err, backend.ErrCORSAccess) && change.CloudflareToken == "" {
 			snapshot = corsSnapshot{Source: "authorization_required", Rules: []types.CORSRule{}}
 			if h.corsCache != nil {
@@ -333,6 +342,10 @@ func (h *Handler) handleBucketCORS(w http.ResponseWriter, r *http.Request) {
 		var shared bucketcors.Policy
 		if h.backendManagement != nil && h.backendManagement.SharedCORS != nil {
 			var err error
+			change.CloudflareToken, err = h.backendManagement.SharedCORS.ManagementToken(ctx, target, change.CloudflareToken)
+			if err != nil {
+				return err
+			}
 			shared, err = h.backendManagement.SharedCORS.Effective(ctx, target)
 			if err != nil {
 				return err

@@ -546,7 +546,7 @@
           <label data-cloud hidden>容量上限（GiB）<input type="number" min="0" max="8388607" name="quota" value="0"><small>0 表示按量计费且不限额</small></label>
           <label class="range-label">额度预警线 <output id="oauth-warning-output">80%</output><input id="oauth-warning-percent" name="warning_percent" type="range" min="50" max="95" value="80"></label>
         </div>
-        <div id="oauth-key-note" class="account-security-note"><b>创建桶级身份</b><span>R2 自动撤销引导 Token。OSS / COS 仅用于引导的长期密钥请在完成或放弃后撤销。</span></div>
+        <div id="oauth-key-note" class="account-security-note"><b>创建桶级身份</b><span>R2 加密保存账号管理凭据与桶级密钥，自动撤销引导 Token。OSS / COS 仅用于引导的长期密钥请在完成或放弃后撤销。</span></div>
         <div class="oauth-flow-actions"><button id="oauth-complete" type="submit" class="btn-primary">创建桶级凭据并接入</button><span>每次接入一个 Bucket，可用同一 Profile 再次登录添加。</span></div>
       </form>
       <p id="oauth-status" class="account-add-status" role="status"></p>

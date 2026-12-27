@@ -15,9 +15,9 @@
       <label>规则范围<select id="ss-backend"></select></label>
       <button id="ss-oss-native" type="button" hidden>验证并切换到 OSS 原生域名</button>
       <p id="ss-cors-source" class="ss-note" aria-live="polite"></p>
-      <details id="ss-cf-auth"><summary>连接 Cloudflare 管理凭据</summary>
+      <details id="ss-cf-auth"><summary>临时使用其他 Cloudflare 管理凭据（可选）</summary>
         <label>当前桶的 Cloudflare API Token<input id="ss-cf-token" type="password" autocomplete="off"></label>
-        <p>凭据仅用于本次连接。读取成功后可新增、修改或删除当前桶的规则。</p>
+        <p>默认使用账号已保存的 R2 管理授权。此处填写的凭据仅用于本次操作。</p>
         <button type="button" id="ss-cf-connect">连接并读取规则</button>
       </details>
       <div id="ss-cors-targets" class="ss-cors-targets" hidden></div>
@@ -177,11 +177,12 @@
         <article class="ss-record">
           <div>
             <div class="ss-record-title"><strong>{{.Provider}} · {{.Label}}</strong><span class="ss-state{{if .Paused}} ss-paused{{end}}">{{if .Paused}}已暂停写入{{else}}可写入{{end}}</span></div>
+            {{if eq .R2Management "saved"}}<p>已保存 R2 管理凭据 · 日常设置无需登录</p>{{else if eq .R2Management "missing"}}<p>待补充 R2 管理授权 · 已接入桶保留原密钥</p>{{else if eq .R2Management "unavailable"}}<p>无法读取 R2 管理凭据，请检查存储和主密钥</p>{{end}}
             <p>{{if .AccountIDShort}}<code>{{.AccountIDShort}}</code>{{end}}{{if .Buckets}} <span>存储桶 · {{range $i, $b := .Buckets}}{{if $i}}、{{end}}{{$b}}{{end}}</span>{{end}}</p>
           </div>
           <div class="ss-record-actions">
             {{if .PauseEditable}}<button type="button" class="cf-account-state" data-account-id="{{.AccountID}}" data-account-label="{{.Label}}" data-paused="{{.Paused}}">{{if .Paused}}恢复写入{{else}}暂停写入{{end}}</button>{{end}}
-            {{if and $.CloudflareOAuthEnabled .PauseEditable}}<button type="button" class="cf-oauth-reauthorize" data-account-id="{{.AccountID}}" data-account-label="{{.Label}}">登录 / 添加 Bucket</button>{{end}}
+            {{if and $.CloudflareOAuthEnabled .PauseEditable}}<button type="button" class="cf-oauth-reauthorize" data-account-id="{{.AccountID}}" data-account-label="{{.Label}}" {{if .R2Management}}data-connected-buckets="{{range .Buckets}}{{.}} {{end}}"{{end}}>{{if eq .R2Management "missing"}}补充管理授权{{else if .R2Management}}重新授权 / 添加桶{{else}}登录 / 添加 Bucket{{end}}</button>{{end}}
             {{if .ProxyEditable}}<button type="button" class="cf-proxy-edit" data-account-id="{{.AccountID}}" data-account-label="{{.Label}}" data-current-proxy="{{.Proxy}}">设置 API 代理</button>{{else}}<small>缺少 Account ID</small>{{end}}
           </div>
         </article>

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/afreidah/s3-orchestrator/internal/backendmanage"
+	"github.com/afreidah/s3-orchestrator/internal/bucketcors"
 	"github.com/afreidah/s3-orchestrator/internal/config"
 )
 
@@ -51,6 +52,7 @@ type BackendManager interface {
 
 // Options keeps external endpoints and time injectable for deterministic tests.
 type Options struct {
+	Grants           *bucketcors.R2Grants
 	Config           config.CloudflareOAuthConfig
 	Backends         BackendManager
 	AuthorizationURL string
@@ -60,9 +62,9 @@ type Options struct {
 }
 
 // Service owns in-memory, expiring onboarding sessions. Bootstrap credentials
-// are never persisted: after provisioning, only the generated bucket R2
-// credential is retained by backendmanage in its encrypted definition.
+// are never persisted. Account management and bucket credentials are sealed separately.
 type Service struct {
+	grants            *bucketcors.R2Grants
 	cfg               config.CloudflareOAuthConfig
 	backends          BackendManager
 	authorizationURL  string
@@ -208,7 +210,7 @@ func New(options *Options) (*Service, error) {
 		httpClient = proxyHTTPClient
 	}
 	return &Service{
-		cfg: options.Config, backends: options.Backends,
+		grants: options.Grants, cfg: options.Config, backends: options.Backends,
 		authorizationURL: firstNonEmpty(options.AuthorizationURL, defaultAuthorizationURL),
 		apiBaseURL:       strings.TrimRight(firstNonEmpty(options.APIBaseURL, defaultAPIBaseURL), "/"),
 		now:              now, httpClient: httpClient,
@@ -569,7 +571,11 @@ func (s *Service) Complete(ctx context.Context, request CompleteRequest) (backen
 		return s.provisionCloud(ctx, item, request, account, bucket, backendName)
 	}
 	client := s.httpClient(proxyURL)
-	selected, err := s.backends.SyncAuthorizedAccount(ctx, account.ID, bucket.Name, bucket.Jurisdiction, accessToken)
+	pending, err := s.prepareManagement(ctx, client, accessToken, bootstrap, bucket)
+	var selected *backendmanage.View
+	if err == nil {
+		selected, err = s.backends.SyncAuthorizedAccount(ctx, account.ID, bucket.Name, bucket.Jurisdiction, pending.grant.Token)
+	}
 	var view backendmanage.View
 	if selected != nil {
 		view = *selected
@@ -582,7 +588,7 @@ func (s *Service) Complete(ctx context.Context, request CompleteRequest) (backen
 				Name: backendName, AccountLabel: account.Name, AccountID: account.ID,
 				Jurisdiction: bucket.Jurisdiction, Bucket: bucket.Name,
 				AccessKeyID: accessKeyID, SecretAccessKey: secretAccessKey,
-				ProxyURL: proxyURL, WarningPercent: request.WarningPercent, CORSToken: accessToken,
+				ProxyURL: proxyURL, WarningPercent: request.WarningPercent, CORSToken: pending.grant.Token,
 			}, backendmanage.Connection{
 				IdentityID: identityID, ProfileID: profileID,
 				AuthMode: "cloudflare_connector", AuthorizedAt: s.now().UTC(),
@@ -594,11 +600,25 @@ func (s *Service) Complete(ctx context.Context, request CompleteRequest) (backen
 			}
 		}
 	}
+	warning := ""
+	if pending.fresh {
+		if err == nil {
+			err = s.grants.Save(ctx, account.ID, pending.revision, pending.grant)
+		}
+		if err != nil {
+			if !s.cleanupManagement(ctx, client, accessToken, account.ID, pending.grant.ID) {
+				err = errors.Join(err, errors.New("请在 Cloudflare 手动撤销本次未保存的 s3-center/settings 管理令牌"))
+			}
+		} else if pending.previousID != "" && pending.previousID != pending.grant.ID && pending.previousID != bootstrap.ID {
+			if !s.cleanupManagement(ctx, client, accessToken, account.ID, pending.previousID) {
+				warning = "请在 Cloudflare 检查旧的 s3-center/settings 管理令牌是否已撤销。"
+			}
+		}
+	}
 	if err == nil {
 		revokeErr := s.deleteBootstrapToken(ctx, client, accessToken, bootstrap)
-		warning := ""
 		if revokeErr != nil {
-			warning = "Bucket is connected, but the temporary Cloudflare bootstrap token could not be revoked automatically; revoke it in Cloudflare"
+			warning += "Bucket is connected, but the temporary Cloudflare bootstrap token could not be revoked automatically; revoke it in Cloudflare"
 		}
 		s.mu.Lock()
 		if current := s.sessions[item.ID]; current != nil {
@@ -821,7 +841,7 @@ func proxyHTTPClient(proxyURL string) *http.Client {
 		parsed, _ := url.Parse(proxyURL)
 		transport.Proxy = http.ProxyURL(parsed)
 	}
-	return &http.Client{Transport: transport, Timeout: 45 * time.Second}
+	return &http.Client{Transport: transport, Timeout: 45 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
 func redactProxyError(err error, proxyURL string) error {

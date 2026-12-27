@@ -253,7 +253,7 @@ func (m *Manager) Create(ctx context.Context, request *CreateRequest) (View, err
 	return m.create(ctx, request, nil)
 }
 
-// SyncAuthorizedAccount uses the bootstrap permission while it is still valid.
+// SyncAuthorizedAccount uses the dedicated R2 settings credential for this account.
 // Returning the existing selection prevents enrolling the same physical bucket twice.
 func (m *Manager) SyncAuthorizedAccount(ctx context.Context, account, bucket, jurisdiction, token string) (*View, error) {
 	var selected *View
@@ -266,7 +266,7 @@ func (m *Manager) SyncAuthorizedAccount(ctx context.Context, account, bucket, ju
 	identity := "https://" + account + jurisdiction + ".r2.cloudflarestorage.com/" + bucket
 	var failures []error
 	for _, v := range m.List() {
-		if v.AccountID != account {
+		if v.AccountID != account || v.Provider != "cloudflare_r2" {
 			continue
 		}
 		be, err := m.runtime.GetBackend(v.Name)
