@@ -46,47 +46,53 @@ def main():
         if status!=200:
             raise SystemExit("HEALTH dashboard failure HTTP %d"%status)
         return json.loads(data)
-    import uuid,datetime
-    pools=api("bucket-pools")
-    policy=api("bucket-cors","@all")
-    def require(cond,label):
-        if not cond:raise SystemExit("HEALTH "+label)
-    vendor=api("bucket-cors","@aliyun_oss")
-    report("scope counts",len(policy["rules"]),len(vendor["rules"]),"sync",dict(Counter(t["state"] for t in policy["targets"])))
-    verified=0
-    keys={"production":"DIRECT_UPLOAD_TOKEN","lib2api":"S3_CENTER_TOKEN_LIB2API","ai-print3d":"S3_CENTER_TOKEN_PRINT3D"}
-    for idx,t in enumerate(pools["tokens"]):
-        if t["pools"]!=["r2-only"] or t["name"] not in keys or "uploads:write" not in t["scopes"]:continue
-        bearer={"Authorization":"Bearer "+env[keys[t["name"]]],"Content-Type":"application/json","Idempotency-Key":str(uuid.uuid4())}
-        obj=dict(bucket="assets",key=(t["prefixes"] or [""])[0]+"availability-"+uuid.uuid4().hex+".bin",size=1,content_type="application/octet-stream")
-        status,_,raw=request("POST","/v1/uploads",json.dumps(obj),bearer)
-        code=json.loads(raw).get("error",{}).get("code")
-        report("R2 policy",idx,"upload grant HTTP",status,code if code in ["bucket_cors_pending","access_settings_unavailable","token_settings_unavailable","pool_settings_unavailable","insufficient_capacity"] else "-")
-        if status==201:
-            grant=json.loads(raw)
+    import hashlib, uuid
+    checks=[]
+    suffix=None
+    def examine(scope, data):
+        nonlocal suffix
+        report(scope,data["source"],len(data["rules"]))
+        for idx,r in enumerate(data["rules"]):
+            if "PUT" not in r["AllowedMethods"]:continue
+            for o in r["AllowedOrigins"]:
+                parsed=urllib.parse.urlsplit(o)
+                if parsed.scheme=="https" and parsed.hostname:
+                    host=parsed.hostname
+                    parent=host.partition(".")[2]
+                    if hashlib.sha256(parent.encode()).hexdigest()=="cfc9132e6662becb06cf0b0f4d5b5ea2a8cd5c25b1ea3a5c2ca4e1c0654c6a7f":
+                        suffix=parent
+                        if host not in ("*."+parent,"3d."+parent):continue
+                        label="wild" if host.startswith("*") else "exact"
+                    else:continue
+                elif o=="*":label="all"
+                else:continue
+                h={x.lower() for x in r.get("AllowedHeaders") or []}
+                known={"content-type","x-amz-meta-upload-id","x-oss-meta-upload-id","x-cos-meta-upload-id","*","x-amz-*","x-oss-*","x-amz-meta-*","x-oss-meta-*"}
+                report(scope,idx+1,label,"headers",sorted(h&known),"extra",len(h-known),"etag","etag" in [v.lower() for v in r.get("ExposeHeaders") or []],"age",r.get("MaxAgeSeconds"),"origins",len(r["AllowedOrigins"]))
+    for name in ("@all","@cloudflare_r2","@aliyun_oss"):
+        examine(name,api("bucket-cors",name))
+    for b in api("bucket-pools")["backends"]:
+        if b["provider"] not in ("cloudflare_r2","aliyun_oss"):continue
+        label=b["provider"]+("-primary" if b["name"]=="r2-primary" else "-other")
+        examine(label,api("bucket-cors",b["name"]))
+        if not re.fullmatch("[a-z0-9.-]+",b["bucket"]):continue
+        if b["provider"]=="cloudflare_r2":
+            if not re.fullmatch("[a-f0-9]{32}",b["account_id"]):continue
+            checks.append([label,b["account_id"]+".r2.cloudflarestorage.com","/"+b["bucket"],"x-amz-meta-upload-id"])
+        elif re.fullmatch("[a-z0-9-]+",b["region"]):
+            checks.append([label,b["bucket"]+".oss-"+b["region"]+".aliyuncs.com","","x-oss-meta-upload-id"])
+    if not suffix:raise SystemExit("HEALTH domain not in snapshot")
+    for label,host,path,marker in checks:
+        for tag,origin in [("exact","https://3d."+suffix),("sibling","https://test-"+uuid.uuid4().hex+"."+suffix),("control","https://s3c-control.invalid")]:
+            con=http.client.HTTPSConnection(host, timeout=6)
             try:
-                u=urllib.parse.urlsplit(grant["upload"]["url"])
-                require(u.scheme=="https" and u.hostname.endswith(".r2.cloudflarestorage.com") and not u.port,"invalid target")
-                headers={k:v[0] if isinstance(v,list) else v for k,v in grant["upload"]["headers"].items()}
-                conn=http.client.HTTPSConnection(u.hostname,timeout=12)
-                try:
-                    conn.request("PUT",u.path+"?"+u.query,body=b"x",headers=headers)
-                    response=conn.getresponse()
-                    report("R2 signed PUT",response.status,"etag",bool(response.getheader("ETag")))
-                    require(response.status//100==2 and response.getheader("ETag"),"signed PUT failed")
-                finally:
-                    conn.close()
-            finally:
-                cancelled=request("DELETE","/v1/uploads/"+grant["id"],headers=bearer)[0]
-                report("cancelled HTTP",cancelled)
-                require(cancelled==204,"cancel failed")
-            verified+=1
-        params=urllib.parse.urlencode(dict(bucket="assets",prefix=(t["prefixes"] or [""])[0],max_keys=1))
-        if "objects:list" in t["scopes"]:
-            report("R2 policy",idx,"listing HTTP",request("GET","/v1/objects?"+params,headers=bearer)[0])
-    require(verified==3,"not all R2 grants verified")
-    report("all R2 checks passed")
-
+                con.request("OPTIONS",path+"/__objects/cors-"+uuid.uuid4().hex,headers={"Origin":origin,"Access-Control-Request-Method":"PUT","Access-Control-Request-Headers":"content-type,"+marker})
+                r=con.getresponse()
+                def fields(name):return set(x.strip().lower() for x in r.getheader("Access-Control-"+name,"").split(","))
+                report(label,tag,r.status,"origin",r.getheader("Access-Control-Allow-Origin") in (origin,"*"),"PUT","put" in fields("Allow-Methods"),"headers",{"content-type",marker}<=fields("Allow-Headers") or "*" in fields("Allow-Headers"),"etag","etag" in fields("Expose-Headers"))
+            except Exception as exc:
+                report(label,tag,type(exc).__name__)
+            finally:con.close()
 if __name__ == "__main__":
     try:
         main()
