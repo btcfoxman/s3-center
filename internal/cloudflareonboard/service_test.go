@@ -92,6 +92,16 @@ func TestReauthorizeExistingBucketDoesNotRotateBucketKey(t *testing.T) {
 	if err != nil || grant.ID != testManagementID || grant.Token != testManagementValue {
 		t.Fatal("did not persist management grant")
 	}
+	backends.existing = backendmanage.AccountConnection{AccountID: testAccountID}
+	again, err := svc.Start(t.Context(), StartRequest{AccountID: testAccountID})
+	if err != nil || again.Session.ProfileID != started.Session.ProfileID || again.Session.IdentityID != started.Session.IdentityID {
+		t.Fatal("manual account did not retain its first Connector profile", err)
+	}
+	backends.existing.ProxyURL = "http://proxy.example.org:8090"
+	moved, err := svc.Start(t.Context(), StartRequest{AccountID: testAccountID})
+	if err != nil || moved.Session.ProfileID == started.Session.ProfileID {
+		t.Fatal("reused profile across proxy change", err)
+	}
 	second, _ := startAndAuthorizeConnector(t, svc)
 	if _, err = svc.Complete(t.Context(), CompleteRequest{SessionID: second.Session.ID, AccountID: testAccountID, Bucket: "media-assets"}); err != nil {
 		t.Fatal(err)

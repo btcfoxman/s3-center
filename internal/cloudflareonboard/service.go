@@ -6,6 +6,7 @@ package cloudflareonboard
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -242,7 +243,7 @@ func (s *Service) PublicURL() string { return s.cfg.RedirectURL }
 // Start creates an expiring browser-assisted authorization session.
 //
 //nolint:gocognit // Session setup intentionally keeps validation and secret generation in one fail-closed transaction.
-func (s *Service) Start(_ context.Context, request StartRequest) (StartResult, error) {
+func (s *Service) Start(ctx context.Context, request StartRequest) (StartResult, error) {
 	if !s.Enabled() {
 		return StartResult{}, errors.New("cloudflare browser onboarding is disabled")
 	}
@@ -289,6 +290,16 @@ func (s *Service) Start(_ context.Context, request StartRequest) (StartResult, e
 		if existing.Connection != nil {
 			identityID = existing.Connection.IdentityID
 			profileID = existing.Connection.ProfileID
+		} else if prefix == "cf-" && s.grants != nil {
+			// Manual and YAML backends have no Connection. Only reuse a Profile
+			// after the same account has authorized it on this proxy.
+			grant, _, loadErr := s.grants.Load(ctx, existing.AccountID)
+			if loadErr != nil {
+				return StartResult{}, loadErr
+			}
+			if grant.ProfileID != "" && grant.IdentityID != "" && grant.ProxyDigest == sha256.Sum256([]byte(request.ProxyURL)) {
+				identityID, profileID = grant.IdentityID, grant.ProfileID
+			}
 		}
 	}
 	if request.IdentityLabel == "" {
@@ -601,10 +612,12 @@ func (s *Service) Complete(ctx context.Context, request CompleteRequest) (backen
 		}
 	}
 	warning := ""
+	if err == nil && (pending.fresh || (item.ExpectedAccountID == account.ID && pending.grant.ProfileID != profileID)) {
+		pending.grant.IdentityID, pending.grant.ProfileID = identityID, profileID
+		pending.grant.ProxyDigest = sha256.Sum256([]byte(proxyURL))
+		err = s.grants.Save(ctx, account.ID, pending.revision, pending.grant)
+	}
 	if pending.fresh {
-		if err == nil {
-			err = s.grants.Save(ctx, account.ID, pending.revision, pending.grant)
-		}
 		if err != nil {
 			if !s.cleanupManagement(ctx, client, accessToken, account.ID, pending.grant.ID) {
 				err = errors.Join(err, errors.New("请在 Cloudflare 手动撤销本次未保存的 s3-center/settings 管理令牌"))

@@ -23,6 +23,10 @@ type R2Grants struct {
 type R2Grant struct {
 	ID    string
 	Token string
+	// Older manually configured buckets may have no Connector metadata.
+	IdentityID  string
+	ProfileID   string
+	ProxyDigest [sha256.Size]byte
 }
 
 var accountPattern = regexp.MustCompile("^[a-f0-9]{32}$")
